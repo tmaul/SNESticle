@@ -105,6 +105,8 @@ void SNDSP1::Reset()
 	m_uOutPos  = 0;
 	m_uOutBytes= 0;
 	m_uLastRead= 0x80;
+	m_uWriteHeld = 0;
+	m_bWriteHeld = 0;
 	memset(m_In, 0, sizeof(m_In));
 	memset(m_Out, 0, sizeof(m_Out));
 	memset(m_Matrix, 0, sizeof(m_Matrix));
@@ -115,6 +117,7 @@ void SNDSP1::Reset()
 	m_fRightX = 1.0f; m_fRightY = 0.0f;
 	m_fUpX = 0.0f; m_fUpY = 1.0f; m_fUpZ = 0.0f;
 	m_fLes = 1.0f;
+	m_fCosZ = 1.0f;
 	m_iRaster = 0;
 	m_iVof = m_iVva = 0;
 }
@@ -144,6 +147,57 @@ void SNDSP1::WriteData(Uint32 uAddr, Uint8 uData)
 		return;
 	}
 
+	if (m_eState == STATE_RESULTS && (m_uCmd & 0x0F) == 0x0A)
+	{
+		// Raster streams results until the CPU writes the word 8000h in place
+		// of a read. Games write it several times, so the chip then ignores
+		// further 8000h words until a real command arrives.
+		if (!m_bWriteHeld)
+		{
+			m_uWriteHeld = uData;
+			m_bWriteHeld = 1;
+			return;
+		}
+		m_bWriteHeld = 0;
+		if (m_uWriteHeld == 0x00 && uData == 0x80)
+		{
+			m_eState = STATE_END;
+			return;
+		}
+		// anything else: the held byte was a command
+		StartCommand(m_uWriteHeld);
+		WriteData(uAddr, uData);
+		return;
+	}
+
+	if (m_eState == STATE_END)
+	{
+		if (!m_bWriteHeld && uData == 0x00)
+		{
+			// may be the low byte of another 8000h word
+			m_uWriteHeld = uData;
+			m_bWriteHeld = 1;
+			return;
+		}
+		if (m_bWriteHeld)
+		{
+			m_bWriteHeld = 0;
+			if (uData == 0x80)
+				return;
+			// it was command 00h after all
+			m_eState = STATE_COMMAND;
+			StartCommand(m_uWriteHeld);
+			WriteData(uAddr, uData);
+			return;
+		}
+		m_eState = STATE_COMMAND;
+	}
+
+	StartCommand(uData);
+}
+
+void SNDSP1::StartCommand(Uint8 uData)
+{
 	// a write while idle or while results are pending starts a new command
 	const SNDSP1CmdInfoT *pInfo = &_SNDSP1_CmdInfo[uData & 0x3F];
 
@@ -165,6 +219,8 @@ void SNDSP1::WriteData(Uint32 uAddr, Uint8 uData)
 
 Uint8 SNDSP1::ReadData(Uint32 uAddr)
 {
+	m_bWriteHeld = 0;
+
 	if (m_eState != STATE_RESULTS)
 	{
 		return m_uLastRead;
@@ -402,6 +458,7 @@ void SNDSP1::CmdParameter()
 	m_fRightX = (float)rx; m_fRightY = (float)ry;
 	m_fUpX = (float)ux; m_fUpY = (float)uy; m_fUpZ = (float)uz;
 	m_fLes = (float)(les > 0 ? les : 1);
+	m_fCosZ = (float)cz;
 
 	// ground point at the screen center
 	double cx = fx, cy = fy;
@@ -414,14 +471,13 @@ void SNDSP1::CmdParameter()
 	m_fCenterX = (float)cx;
 	m_fCenterY = (float)cy;
 
-	// raster line of the horizon (relative to the screen center, positive is down)
-	double vva = 0;
-	if (fabs(uz) > 1e-6)
-		vva = -les * (-fwdz) / uz;
-	vva = -vva;
+	// raster line of the horizon, relative to the screen center (down is +):
+	// the row whose ray is parallel to the ground
 	m_iVva = _Sat16f(-les * cz / (sz > 1e-6 ? sz : 1e-6));
 
-	// raster offset: first raster that is guaranteed below the horizon
+	// raster line where the ground point at the base is displayed, relative
+	// to the screen center. The view line passes through the base point, so
+	// for a base point on the ground this is the center line itself.
 	m_iVof = 0;
 
 	m_Out[0] = m_iVof;
@@ -432,31 +488,33 @@ void SNDSP1::CmdParameter()
 
 void SNDSP1::CmdRaster()
 {
-	// Mode 7 matrix for raster line Vs (screen line relative to the center).
-	// The ray through the screen row hits the ground; the scale is the ratio
-	// of ground distance to screen distance along that ray.
+	// Mode 7 matrix for raster line Vs, counted from the line where the base
+	// point is displayed. The ray through that screen row meets the ground at
+	// distance t along the ray (per unit of screen distance). Moving one pixel
+	// across the screen moves t ground units along the screen's right vector.
+	// The PPU places each row at (line - center) * D, so D must turn the line
+	// offset into the ground offset of that row along the view direction. For
+	// a ground plane this is t / cos(zenith).
 	double v = m_iRaster;
 	double les = m_fLes;
 
 	// ray direction through screen row v (screen down is -up)
-	double dx = les * m_fFwdX - v * m_fUpX;
-	double dy = les * m_fFwdY - v * m_fUpY;
 	double dz = les * m_fFwdZ - v * m_fUpZ;
 
-	double scale = 0;
+	double sh = 0, sv = 0;
 	if (dz < -1e-6)
 	{
-		scale = -m_fEyeZ / dz;		// ground distance per screen unit
+		sh = -m_fEyeZ / dz;
+		sv = (m_fCosZ > 1e-3) ? sh / m_fCosZ : sh * 1000.0;
 	}
 
-	// rotate by azimuth: right vector gives the horizontal ground step per pixel
-	double a = scale * m_fRightX * 256.0;
-	double b = scale * m_fRightY * 256.0;
+	// right = (rx, ry); the view direction on the ground is (ry, -rx)
+	double rx = m_fRightX, ry = m_fRightY;
 
-	m_Out[0] = _Sat16f(a);
-	m_Out[1] = _Sat16f(b);
-	m_Out[2] = _Sat16f(-b);
-	m_Out[3] = _Sat16f(a);
+	m_Out[0] = _Sat16f(sh * rx * 256.0);	// A: x step per pixel
+	m_Out[1] = _Sat16f(-sv * ry * 256.0);	// B: x step per line
+	m_Out[2] = _Sat16f(sh * ry * 256.0);	// C: y step per pixel
+	m_Out[3] = _Sat16f(sv * rx * 256.0);	// D: y step per line
 }
 
 void SNDSP1::CmdProject()

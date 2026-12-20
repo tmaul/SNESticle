@@ -26,6 +26,7 @@ public:
 		STATE_COMMAND,		// waiting for a command byte
 		STATE_PARAMS,		// receiving parameters
 		STATE_RESULTS,		// results available to read
+		STATE_END,			// raster ended with 8000h, further 8000h words are ignored
 	};
 
 	SNDSP1();
@@ -37,6 +38,7 @@ public:
 
 private:
 	void	Execute();
+	void	StartCommand(Uint8 uData);
 
 	// command implementations
 	void	CmdMultiply(Bool bPlusOne);
@@ -64,6 +66,8 @@ private:
 	Uint16	m_uOutPos;		// bytes of results read
 	Uint16	m_uOutBytes;	// bytes of results available
 	Uint16	m_uLastRead;
+	Uint8	m_uWriteHeld;	// a 00h byte written during raster output or after its end
+	Uint8	m_bWriteHeld;
 
 	Int16	m_In[SNDSP1_MAXPARAMS];
 	Int16	m_Out[SNDSP1_MAXRESULTS];
@@ -78,6 +82,7 @@ private:
 	float	m_fRightX, m_fRightY;			// unit screen horizontal axis (on ground plane)
 	float	m_fUpX, m_fUpY, m_fUpZ;			// unit screen vertical axis
 	float	m_fLes;							// eye to screen distance
+	float	m_fCosZ;						// cosine of the zenith angle
 	Int16	m_iRaster;						// current raster line for Raster (0Ah)
 	Int16	m_iVof, m_iVva;
 };

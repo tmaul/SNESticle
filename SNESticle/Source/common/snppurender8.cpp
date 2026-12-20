@@ -1388,9 +1388,12 @@ static void _RenderOBJ8(Uint8 *pLine8, SNMaskT *pLine,  const SnesRenderObj8T *p
 				pAddSubMask->uMask32[(iPosX >> 5) + 1] &= ~uMask1;
 			}
 
-			uMask0>>=uShift;
-			uMask1<<=uInvShift;
-			uMask0|=uMask1;
+			if (uShift)
+			{
+				uMask0>>=uShift;
+				uMask1<<=uInvShift;
+				uMask0|=uMask1;
+			}
 
 			OBJPIXEL(0);
 			OBJPIXEL(1);
@@ -1648,7 +1651,7 @@ static void _FetchMode7_Repeat(Uint8 *pLine, Int32 nPixels, Uint8 *pVram, Int32 
 		y2&=0x3FF;
 
 		// get tile address
-		uTileAddr = ((y2>>3)<<7) | (x2>>3);
+		uTileAddr = ((Uint32)(y2>>3)<<7) | (Uint32)(x2>>3);
 		uTileAddr &= 0x3FFF;
 
 		// fetch chr address
@@ -1686,7 +1689,7 @@ static void _FetchMode7_Clamp(Uint8 *pLine, Int32 nPixels, Uint8 *pVram, Int32 x
 		y+=dy;
 
 		// get tile address
-		uTileAddr = ((y2>>3)<<7) | (x2>>3);
+		uTileAddr = ((Uint32)(y2>>3)<<7) | (Uint32)(x2>>3);
 		uTileAddr &= 0x3FFF;
 
 		// fetch chr address
@@ -1726,7 +1729,7 @@ static void _FetchMode7_Black(Uint8 *pLine, Int32 nPixels, Uint8 *pVram, Int32 x
 		y+=dy;
 
 		// get tile address
-		uTileAddr = ((y2>>3)<<7) | (x2>>3);
+		uTileAddr = ((Uint32)(y2>>3)<<7) | (Uint32)(x2>>3);
 		uTileAddr &= 0x3FFF;
 
 		// fetch chr address
@@ -1927,8 +1930,8 @@ static void _FetchMode7(Uint8 *pLine, SnesPPU *pPPU, Int32 iLine, SNMaskT *pPrio
 	y1 = pRegs->bg1vofs.w;
 
 	// sign extend to 13-bit
-	x1<<= 32- 13; x1>>= 32- 13;
-	y1<<= 32- 13; y1>>= 32- 13;
+	x1 = ((x1 & 0x1FFF) ^ 0x1000) - 0x1000;
+	y1 = ((y1 & 0x1FFF) ^ 0x1000) - 0x1000;
 
 	// advance scrolly to current line
 	y1 += iLine;
@@ -1942,12 +1945,12 @@ static void _FetchMode7(Uint8 *pLine, SnesPPU *pPPU, Int32 iLine, SNMaskT *pPrio
 	m7y = pRegs->m7y.w;
 
 	// sign extend to 13-bit
-	m7x<<= 32- 13; m7x>>= 32- 13;
-	m7y<<= 32- 13; m7y>>= 32- 13;
+	m7x = ((m7x & 0x1FFF) ^ 0x1000) - 0x1000;
+	m7y = ((m7y & 0x1FFF) ^ 0x1000) - 0x1000;
 
 	// do matrix multiply for left pixel of line
-	x = (x1 - m7x) * m7a + (y1 - m7y) * m7b + (m7x << 8);
-	y = (x1 - m7x) * m7c + (y1 - m7y) * m7d + (m7y << 8);
+	x = (x1 - m7x) * m7a + (y1 - m7y) * m7b + m7x * 256;
+	y = (x1 - m7x) * m7c + (y1 - m7y) * m7d + m7y * 256;
 
 
 	if (pRegs->m7sel & 0x1)

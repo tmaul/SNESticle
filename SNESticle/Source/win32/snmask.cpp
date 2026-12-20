@@ -158,7 +158,7 @@ void SNMaskLeft(SNMaskT *pMask, Int32 iPos)
     } 
 
     // write partial mask    
-    uMask    = 0xFFFFFFFF >> (32 - iPos);
+    uMask    = iPos ? (0xFFFFFFFF >> (32 - iPos)) : 0xFFFFFFFF;
 	pDest[0] = uMask;
 }
 
