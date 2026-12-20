@@ -8,6 +8,7 @@
 
 #define SNSPCDSP_WRITEQUEUE (TRUE)
 #define SNSPCDSP_MAXMIXERS (2)
+#define SNSPCDSP_LOG_FLUSH (0xFFFF)	// write-log mark for a full Sync()
 
 #define SNSPCDSP_CHANNEL_NUM 8
 #define SNSPCDSP_ENVELOPE_BITS (23)
@@ -138,6 +139,27 @@ class    SNSpcDsp
 	SNQueue	m_Queue;
 	#endif
 
+	// optional record of every queued write, for replaying them on a second DSP (see SetWriteLog)
+	SNQueueElementT	*m_pLog;
+	Int32			m_nLog;
+	Int32			m_nLogMax;
+	Bool			m_bLogOverflow;
+
+	void	LogWrite(Uint32 uCycle, Uint32 uAddr, Uint8 uData)
+	{
+		if (m_nLog < m_nLogMax)
+		{
+			m_pLog[m_nLog].uCycle = uCycle;
+			m_pLog[m_nLog].uAddr  = (Uint16)uAddr;
+			m_pLog[m_nLog].uData  = uData;
+			m_pLog[m_nLog].uPad   = 0;
+			m_nLog++;
+		} else
+		{
+			m_bLogOverflow = TRUE;
+		}
+	}
+
 	void	KeyOn(Int32 iChannel);
 	void	KeyOff(Int32 iChannel);
 
@@ -149,6 +171,15 @@ public:
 	Uint16	GetSampleDir(Uint8 uSrcN, Uint32 uOffset);
 
 	void	SetMixer(Int32 iMixer, class ISNSpcDspMix	*pMixer) {m_pMixer[iMixer] = pMixer;}
+
+	// Write log: every EnqueueWrite is appended to pLog, and every full Sync() appends an element
+	// whose uAddr is SNSPCDSP_LOG_FLUSH. Replaying one frame's log on a second SNSpcDsp
+	// (EnqueueWrite for a write, Sync() for a flush mark except the frame-end one) gives it the
+	// same register writes at the same cycles. A NULL log turns logging off.
+	void	SetWriteLog(SNQueueElementT *pLog, Int32 nLogMax) {m_pLog = pLog; m_nLogMax = pLog ? nLogMax : 0; ClearWriteLog();}
+	Int32	GetWriteLogCount() const {return m_nLog;}
+	Bool	GetWriteLogOverflow() const {return m_bLogOverflow;}
+	void	ClearWriteLog() {m_nLog = 0; m_bLogOverflow = FALSE;}
 
 	Bool	EnqueueWrite(Uint32 uCycle, Uint32 uAddr, Uint8 uData);
 	void	Sync(Uint32 uCycle);

@@ -323,6 +323,7 @@ static __inline void  __SNSPCWrite8(SNSpcT *pCpu, Uint32 uAddr, Uint8 uData)
 	if (uAddr < SNSPC_ROM_ADDR)
 	{
 		pCpu->Mem[uAddr] = uData;
+		pCpu->DirtyPages[uAddr >> 8] = 1;
 	}
 	else
 	if (!pCpu->bRomEnable)

@@ -1291,8 +1291,10 @@ void SNSpcDspMixFull::FilterEcho(Int16 *pLeftEcho, Int16 *pRightEcho, Int32 nSam
 
 void SNSpcDspMixFull::Mix(CMixBuffer *pMixBuf)
 {
-	static Int16 OutLeftData[SNSPCDSP_BUFFERSIZE] _ALIGN(16);
-	static Int16 OutRightData[SNSPCDSP_BUFFERSIZE] _ALIGN(16);
+	// whole 64-byte cache lines: on the PSP this may run on the Media Engine, whose data cache is
+	// not coherent with the main CPU's, so what it writes must not share a line with other data
+	static Int16 OutLeftData[(SNSPCDSP_BUFFERSIZE + 31) & ~31] _ALIGN(64);
+	static Int16 OutRightData[(SNSPCDSP_BUFFERSIZE + 31) & ~31] _ALIGN(64);
 #if !SNSPCDSP_INFOSCRATCHPAD
 	SNSpcDspDataT Data;
 #endif

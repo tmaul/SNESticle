@@ -41,8 +41,15 @@ public:
 	std::vector<Int16>	m_Samples;
 	Int32				m_nFrameSamples;
 	Bool				m_bKeep;
+	Uint64				m_uHash;		// FNV-1a over every output sample (little-endian)
 
-	CHeadlessMixBuffer() : m_nFrameSamples(0), m_bKeep(FALSE) {}
+	CHeadlessMixBuffer() : m_nFrameSamples(0), m_bKeep(FALSE), m_uHash(1469598103934665603ULL) {}
+
+	void HashSample(Int16 iSample)
+	{
+		m_uHash = (m_uHash ^ (Uint8)iSample) * 1099511628211ULL;
+		m_uHash = (m_uHash ^ (Uint8)(iSample >> 8)) * 1099511628211ULL;
+	}
 
 	virtual void GetFormat(Uint32 *puSampleRate, Uint32 *pnSampleBits, Uint32 *pnChannels)
 	{
@@ -65,6 +72,11 @@ public:
 
 	virtual void OutputSamplesStereo(Int16 *pLeft, Int16 *pRight, Int32 nSamples)
 	{
+		for (Int32 i = 0; i < nSamples; i++)
+		{
+			HashSample(pLeft[i]);
+			HashSample(pRight[i]);
+		}
 		if (!m_bKeep) return;
 		for (Int32 i = 0; i < nSamples; i++)
 		{
@@ -160,6 +172,7 @@ int main(int argc, char **argv)
 	const char *pPrefix = "out";
 	int nFrames = 600;
 	Bool bHash = FALSE, bWav = FALSE, bDraw = TRUE;
+	Emu::System::ModeE eMode = Emu::System::MODE_ACCURATENONDETERMINISTIC;
 	std::vector<int> Shots;
 	std::vector<InputEventT> Inputs;
 	int i, iArg = 2;
@@ -181,6 +194,7 @@ int main(int argc, char **argv)
 		if (!strcmp(argv[i], "--hash")) bHash = TRUE;
 		else if (!strcmp(argv[i], "--wav")) bWav = TRUE;
 		else if (!strcmp(argv[i], "--nodraw")) bDraw = FALSE;
+		else if (!strcmp(argv[i], "--detmode")) eMode = Emu::System::MODE_ACCURATEDETERMINISTIC;
 		else if (!strcmp(argv[i], "--out") && i + 1 < argc) pPrefix = argv[++i];
 		else if (!strcmp(argv[i], "--shot") && i + 1 < argc)
 		{
@@ -272,7 +286,7 @@ int main(int argc, char **argv)
 		MixBuffer.m_nFrameSamples = uSampleFrac / uFrameRate;
 		uSampleFrac %= uFrameRate;
 
-		Snes.ExecuteFrame(&Input, bDraw ? &Surface : NULL, &MixBuffer, Emu::System::MODE_ACCURATENONDETERMINISTIC);
+		Snes.ExecuteFrame(&Input, bDraw ? &Surface : NULL, &MixBuffer, eMode);
 
 		for (e = 0; e < Shots.size(); e++) if (Shots[e] == iFrame) bShot = TRUE;
 
@@ -314,6 +328,7 @@ int main(int argc, char **argv)
 	}
 
 	double fSeconds = _Now() - fStart;
+	if (bHash) printf("audio %016llx\n", (unsigned long long)MixBuffer.m_uHash);
 	printf("%d frames in %.3fs = %.1f fps\n", nFrames, fSeconds, fSeconds > 0 ? nFrames / fSeconds : 0.0);
 
 	if (bWav)

@@ -46,6 +46,11 @@ typedef struct SNSpc_t
 
 	Bool		bRomEnable;
 	Uint8		uPad; 
+
+	// one flag per 256-byte page of Mem, set by ordinary SPC stores (not pushes, which only touch
+	// page 1, and not the I/O or IPL ROM handling, which only touch pages 0 and 0xFF). Never cleared
+	// by the core: a frontend that mirrors ARAM elsewhere (the PSP Media Engine mixer) clears it.
+	Uint8		DirtyPages[SNSPC_MEM_SIZE >> 8];
 } SNSpcT;
 
 void SNSPCNew(SNSpcT *pCpu);

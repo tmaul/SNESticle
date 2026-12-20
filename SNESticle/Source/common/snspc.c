@@ -216,6 +216,7 @@ void SNSPCWrite8(SNSpcT *pCpu, Uint32 uAddr, Uint8 uData)
 	if (uAddr < SNSPC_ROM_ADDR || !pCpu->bRomEnable)
 	{
 		pCpu->Mem[uAddr] = uData;
+		pCpu->DirtyPages[uAddr >> 8] = 1;
 	}  else
 	{
 		pCpu->ShadowMem[uAddr & (SNSPC_ROM_SIZE -1)] = uData;

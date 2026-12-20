@@ -40,6 +40,8 @@ public:
     ~SnesSystem();
     SNCpuT *GetCpu() {return &m_Cpu;}
     SNSpcT *GetSpc() {return &m_Spc;}
+    SNSpcDsp *GetSpcDsp() {return &m_SpcDsp;}
+    SNSpcDspMixFull *GetSpcDspMixer() {return &m_SpcDspMixer;}
     SnesPPU *GetPPU() {return &m_PPU;}
 
     Uint32	GetFrame() {return m_uFrame;}

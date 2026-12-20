@@ -40,6 +40,8 @@ extern "C" {
 }
 #include "pspvideo.h"
 #include "pspsound.h"
+#include "pspme.h"
+#include "snstate.h"
 
 PSP_MODULE_INFO("SNESticle", PSP_MODULE_USER, 1, 0);
 PSP_MAIN_THREAD_ATTR(PSP_THREAD_ATTR_USER | PSP_THREAD_ATTR_VFPU);
@@ -89,11 +91,12 @@ struct SettingsT
 	int		bAnalog;		// analog stick drives the d-pad
 	int		iSlot;
 	char	LastDir[256];
+	int		bMeAudio;		// sound mixing on the Media Engine
 };
 
 static SettingsT _Settings =
 {
-	PSPSCALE_FIT, 1, -1, 333, 1, 0, 0, 1, 0, ""
+	PSPSCALE_FIT, 1, -1, 333, 1, 0, 0, 1, 0, "", 1
 };
 
 static std::string _AppDir;			// folder of EBOOT.PBP, with a trailing slash
@@ -186,6 +189,7 @@ static void _LoadSettings()
 		else if (!strcmp(Line, "vsync"))     _Settings.bVsync = atoi(pValue);
 		else if (!strcmp(Line, "analog"))    _Settings.bAnalog = atoi(pValue);
 		else if (!strcmp(Line, "slot"))      _Settings.iSlot = atoi(pValue);
+		else if (!strcmp(Line, "meaudio"))   _Settings.bMeAudio = atoi(pValue);
 		else if (!strcmp(Line, "lastdir"))
 		{
 			strncpy(_Settings.LastDir, pValue, sizeof(_Settings.LastDir) - 1);
@@ -203,9 +207,9 @@ static void _SaveSettings()
 {
 	FILE *pFile = fopen((_AppDir + "SETTINGS.TXT").c_str(), "w");
 	if (!pFile) return;
-	fprintf(pFile, "scale=%d\nfilter=%d\nframeskip=%d\ncpu=%d\nsound=%d\nshowfps=%d\nvsync=%d\nanalog=%d\nslot=%d\nlastdir=%s\n",
+	fprintf(pFile, "scale=%d\nfilter=%d\nframeskip=%d\ncpu=%d\nsound=%d\nshowfps=%d\nvsync=%d\nanalog=%d\nslot=%d\nmeaudio=%d\nlastdir=%s\n",
 		_Settings.iScale, _Settings.bFilter, _Settings.iFrameSkip, _Settings.iCpuMhz, _Settings.bSound,
-		_Settings.bShowFps, _Settings.bVsync, _Settings.bAnalog, _Settings.iSlot, _Settings.LastDir);
+		_Settings.bShowFps, _Settings.bVsync, _Settings.bAnalog, _Settings.iSlot, _Settings.bMeAudio, _Settings.LastDir);
 	fclose(pFile);
 }
 
@@ -376,6 +380,7 @@ static Bool _LoadRom(const std::string &Path, std::string *pError)
 
 	_Snes.SetRom(&_Rom);
 	_Snes.Reset();
+	PspMeAudioReset();
 	_RomPath = Path;
 	_SramPath = _SaveDir() + _BaseName(Path) + ".srm";
 	_bRomLoaded = TRUE;
@@ -407,6 +412,7 @@ static Bool _SaveState(int iSlot)
 {
 	std::vector<Uint8> State(_Snes.GetStateSize());
 	_Snes.SaveState(&State[0], (Int32)State.size());
+	PspMeAudioPatchState((SnesStateT *)&State[0]);
 	return _SaveFile(_StatePath(iSlot), &State[0], (Uint32)State.size());
 }
 
@@ -418,6 +424,7 @@ static Bool _LoadState(int iSlot)
 	if (pState && nBytes == (Uint32)_Snes.GetStateSize())
 	{
 		_Snes.RestoreState(pState, (Int32)nBytes);
+		PspMeAudioRestore((SnesStateT *)pState);
 		bOk = TRUE;
 	}
 	free(pState);
@@ -634,6 +641,7 @@ enum MenuItemE
 	MENU_SHOWFPS,
 	MENU_VSYNC,
 	MENU_ANALOG,
+	MENU_MEAUDIO,
 	MENU_RESET,
 	MENU_LOADROM,
 	MENU_EXIT,
@@ -729,6 +737,10 @@ static Bool _RunMenu()
 			case MENU_ANALOG:
 				_Settings.bAnalog = !_Settings.bAnalog;
 				break;
+			case MENU_MEAUDIO:
+				_Settings.bMeAudio = !_Settings.bMeAudio;
+				PspMeAudioSetUseMe(_Settings.bMeAudio);
+				break;
 			case MENU_RESET:
 				if (iDelta == 2)
 				{
@@ -797,6 +809,10 @@ static Bool _RunMenu()
 			case MENU_SHOWFPS:   snprintf(Line, sizeof(Line), "Show FPS          %s", _Settings.bShowFps ? "on" : "off"); break;
 			case MENU_VSYNC:     snprintf(Line, sizeof(Line), "Wait for VSync    %s", _Settings.bVsync ? "on" : "off"); break;
 			case MENU_ANALOG:    snprintf(Line, sizeof(Line), "Analog as D-pad   %s", _Settings.bAnalog ? "on" : "off"); break;
+			case MENU_MEAUDIO:
+				snprintf(Line, sizeof(Line), "Sound mixing      %s", PspMeAudioUsingMe() ? "Media Engine" :
+					(_Settings.bMeAudio ? "main CPU (ME unavailable)" : "main CPU"));
+				break;
 			case MENU_RESET:     snprintf(Line, sizeof(Line), "Reset game"); break;
 			case MENU_LOADROM:   snprintf(Line, sizeof(Line), "Load another ROM"); break;
 			case MENU_EXIT:      snprintf(Line, sizeof(Line), "Exit to the PSP menu"); break;
@@ -880,7 +896,9 @@ static void _RunGame()
 			else if (iQueued > iTargetQueue * 2) _MixBuffer.m_nFrameSamples -= 8;
 		}
 
-		_Snes.ExecuteFrame(&Input, bDraw ? &_Surface : NULL, &_MixBuffer, Emu::System::MODE_ACCURATENONDETERMINISTIC);
+		// the game sees the deterministic envelope-only mixer; the full mixer is an output stage
+		_Snes.ExecuteFrame(&Input, bDraw ? &_Surface : NULL, NULL, Emu::System::MODE_ACCURATEDETERMINISTIC);
+		PspMeAudioFrame(&_MixBuffer, _MixBuffer.m_nFrameSamples);
 		uFrame++;
 		nFpsFrames++;
 
@@ -962,6 +980,36 @@ struct BenchInputT
 	Uint16	uPad;
 };
 
+// hashes the benchmark's audio the way snheadless does (FNV-1a over little-endian L,R samples)
+class CBenchMixBuffer : public CMixBuffer
+{
+public:
+	Uint64	m_uHash;
+
+	CBenchMixBuffer() : m_uHash(1469598103934665603ULL) {}
+	void Hash(Int16 iSample)
+	{
+		m_uHash = (m_uHash ^ (Uint8)iSample) * 1099511628211ULL;
+		m_uHash = (m_uHash ^ (Uint8)(iSample >> 8)) * 1099511628211ULL;
+	}
+	virtual void GetFormat(Uint32 *puSampleRate, Uint32 *pnSampleBits, Uint32 *pnChannels)
+	{
+		*puSampleRate = PSPSOUND_RATE;
+		*pnSampleBits = 16;
+		*pnChannels = 2;
+	}
+	virtual Int32 GetOutputSamples() {return 0;}
+	virtual void OutputSamplesMono(Int16 *pSamples, Int32 nSamples) {OutputSamplesStereo(pSamples, pSamples, nSamples);}
+	virtual void OutputSamplesStereo(Int16 *pLeft, Int16 *pRight, Int32 nSamples)
+	{
+		for (Int32 i = 0; i < nSamples; i++)
+		{
+			Hash(pLeft[i]);
+			Hash(pRight[i]);
+		}
+	}
+};
+
 static void _BenchOut(FILE *pFile, const char *pText)
 {
 	printf("%s", pText);
@@ -988,7 +1036,7 @@ static void _RunBenchmark(const std::string &ListFile)
 		std::vector<BenchInputT> Inputs;
 		std::vector<int> Shots;
 		std::string Error;
-		Bool bHash = FALSE, bDraw = TRUE;
+		Bool bHash = FALSE, bDraw = TRUE, bCpuMix = FALSE;
 		int nFrames = 600;
 		char *p = Line;
 
@@ -1007,6 +1055,7 @@ static void _RunBenchmark(const std::string &ListFile)
 		{
 			if (Args[i] == "--hash") bHash = TRUE;
 			else if (Args[i] == "--nodraw") bDraw = FALSE;
+			else if (Args[i] == "--cpumix") bCpuMix = TRUE;
 			else if (Args[i] == "--shot" && i + 1 < Args.size()) Shots.push_back(atoi(Args[++i].c_str()));
 			else if (Args[i] == "--input" && i + 1 < Args.size())
 			{
@@ -1035,6 +1084,10 @@ static void _RunBenchmark(const std::string &ListFile)
 
 		Uint32 uFrameRate = (_Rom.m_eVideoType == SNROM_VIDEO_PAL) ? 50 : 60;
 		Uint32 uSampleFrac = 0;
+		CBenchMixBuffer BenchAudio;
+		Bool bOnMe = PspMeAudioSetUseMe(_Settings.bMeAudio && !bCpuMix);
+		snprintf(Text, sizeof(Text), "mixer: %s\n", bOnMe ? "media engine" : "main cpu");
+		_BenchOut(pOut, Text);
 		Uint64 uStart = _TimeUs();
 
 		for (int iFrame = 0; iFrame < nFrames && !_bExitRequested; iFrame++)
@@ -1051,7 +1104,8 @@ static void _RunBenchmark(const std::string &ListFile)
 			_MixBuffer.m_nFrameSamples = uSampleFrac / uFrameRate;
 			uSampleFrac %= uFrameRate;
 
-			_Snes.ExecuteFrame(&Input, bDraw ? &_Surface : NULL, &_MixBuffer, Emu::System::MODE_ACCURATENONDETERMINISTIC);
+			_Snes.ExecuteFrame(&Input, bDraw ? &_Surface : NULL, NULL, Emu::System::MODE_ACCURATEDETERMINISTIC);
+			PspMeAudioFrame(&BenchAudio, _MixBuffer.m_nFrameSamples);
 
 			if (bDraw && bHash)
 			{
@@ -1101,11 +1155,17 @@ static void _RunBenchmark(const std::string &ListFile)
 			}
 		}
 
+		PspMeAudioFinish(&BenchAudio);
 		Uint64 uUs = _TimeUs() - uStart;
 		Uint32 uHundredths = uUs ? (Uint32)((Uint64)nFrames * 100000000ULL / uUs) : 0;
 		snprintf(Text, sizeof(Text), "%d frames in %u.%03us = %u.%02u fps\n", nFrames,
 			(unsigned)(uUs / 1000000), (unsigned)((uUs / 1000) % 1000), (unsigned)(uHundredths / 100), (unsigned)(uHundredths % 100));
 		_BenchOut(pOut, Text);
+		if (bHash)
+		{
+			snprintf(Text, sizeof(Text), "audio %016llx\n", (unsigned long long)BenchAudio.m_uHash);
+			_BenchOut(pOut, Text);
+		}
 		if (pOut) fflush(pOut);
 	}
 
@@ -1131,6 +1191,7 @@ int main(int argc, char **argv)
 	_LoadSettings();
 	PspVideoInit();
 	_InitCore();
+	PspMeAudioInit(&_Snes, _Settings.bMeAudio);
 
 	if (_FileExists(_AppDir + "BENCH.TXT"))
 	{
@@ -1150,6 +1211,7 @@ int main(int argc, char **argv)
 		PspSoundShutdown();
 	}
 
+	PspMeAudioShutdown();
 	PspVideoShutdown();
 	sceKernelExitGame();
 	return 0;

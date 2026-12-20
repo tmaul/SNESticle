@@ -97,13 +97,29 @@ if(PSP)
 		${SNS}/psp/pspmain.cpp
 		${SNS}/psp/pspvideo.cpp
 		${SNS}/psp/pspsound.cpp
+		${SNS}/psp/pspme.cpp
 	)
 	target_link_libraries(snesticle_psp PRIVATE snescore
 		pspdebug pspgu pspge pspdisplay pspaudio pspctrl psppower psprtc)
 	target_compile_options(snesticle_psp PRIVATE -Wall -Wno-unused -Wno-write-strings)
+
+	# Sound mixing on the Media Engine needs mcidclan's libmecore (MIT):
+	# https://github.com/mcidclan/psp-media-engine-custom-core
+	# Without it the mixer runs on the main CPU.
+	find_library(MECORE_LIB me-core)
+	find_path(MECORE_INCLUDE me-core-mapper/me-core.h)
+	if(MECORE_LIB AND MECORE_INCLUDE)
+		message(STATUS "libmecore found: sound mixing can run on the Media Engine")
+		target_compile_definitions(snesticle_psp PRIVATE PSP_HAVE_MECORE=1)
+		target_link_libraries(snesticle_psp PRIVATE ${MECORE_LIB})
+	else()
+		message(STATUS "libmecore not found: sound mixing runs on the main CPU")
+	endif()
+
 	create_pbp_file(
 		TARGET snesticle_psp
 		TITLE "SNESticle"
+		BUILD_PRX
 	)
 	return()
 endif()

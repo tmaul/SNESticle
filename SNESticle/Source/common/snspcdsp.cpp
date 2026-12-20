@@ -16,6 +16,9 @@
 
 SNSpcDsp::SNSpcDsp()
 {
+	m_pLog = NULL;
+	m_nLog = m_nLogMax = 0;
+	m_bLogOverflow = FALSE;
 }
 
 void SNSpcDsp::Reset()
@@ -182,7 +185,9 @@ void SNSpcDsp::KeyOff(Int32 iChannel)
 
 Bool SNSpcDsp::EnqueueWrite(Uint32 uCycle, Uint32 uAddr, Uint8 uData)
 {
-	return m_Queue.Enqueue(uCycle, uAddr, uData);
+	if (!m_Queue.Enqueue(uCycle, uAddr, uData)) return FALSE;
+	if (m_pLog) LogWrite(uCycle, uAddr, uData);
+	return TRUE;
 }
 
 void SNSpcDsp::Sync(Uint32 uCycle)
@@ -200,6 +205,8 @@ void SNSpcDsp::Sync(Uint32 uCycle)
 void SNSpcDsp::Sync(void)
 {
 	SNQueueElementT *pElement;
+
+	if (m_pLog) LogWrite(0, SNSPCDSP_LOG_FLUSH, 0);
 
 	// dequeue all pending writes
 	while ( (pElement=m_Queue.Dequeue()) != NULL)
