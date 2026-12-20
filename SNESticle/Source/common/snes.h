@@ -26,6 +26,7 @@ extern "C" {
 #endif
 
 #include "sndsp1.h"
+#include "sngsu.h"
 
 #define SNES_RAMSIZE  0x20000
 #define SNES_SRAMSIZE (256 * 1024)
@@ -82,6 +83,11 @@ private:
 	Uint32		m_uDspStatusMask;	// address bit that selects the status register
 #endif
 
+	// cartridge coprocessor running alongside the cpu (super fx, ...)
+	SNCoproc	*m_pCoproc;
+	Int32		m_iCoprocTime;		// frame cycle the coprocessor has been run up to
+	SNGsu		m_Gsu;
+
 	SnesRom		*m_pRom;
 
 	SnesPPURender	m_PPURender;
@@ -124,6 +130,8 @@ private:
 
 	void	SyncSPC(Int32 uExtra = 0);
 	void	SyncPPU();
+	void	SyncCoproc();
+	void	UpdateIRQ();
 	void	ExecuteLine();
     void    ExecuteWithIRQ(Int32 nCycles, Int32 &nIRQCycles);
     void    ExecuteCPU(Int32 nExecCycles);

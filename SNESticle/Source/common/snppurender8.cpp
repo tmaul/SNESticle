@@ -1267,7 +1267,8 @@ static Int32 _FetchOBJ(SnesRenderObjT *pObjBase, Uint8 *pObjList, Int32 nObjList
 
 static void _RenderOBJ8(Uint8 *pLine8, SNMaskT *pLine,  const SnesRenderObj8T *pObjLine, Int32 nObjLine,  const SNMaskT *pWindow, SNMaskT *pMask, SNMaskT *pAddSubMask, Bool bAddSubMask)
 {
-	Uint32 ObjMask[8 + 8];
+	union { Uint32 u32[8 + 8]; SNMaskT m[2]; } ObjMaskBuf;
+	Uint32 *ObjMask = ObjMaskBuf.u32;
 	SNMaskT *pObjMask;	
 
 	if (nObjLine <= 0 ) return;
@@ -1316,15 +1317,17 @@ static void _RenderOBJ8(Uint8 *pLine8, SNMaskT *pLine,  const SnesRenderObj8T *p
 		if (iPosX > -8 && iPosX < 256 && pObj->uData[SNPPU_BGPLANE_OPAQUE]!=0)
 //		if (pObj->uData[SNPPU_BGPLANE_OPAQUE]!=0)
 		{
-			SNMaskT *pDest;
+			const Uint32 *pDest;
+			Uint32 *pObjMask32;
 			Uint8 *pDest8;
 			Uint32 uShift, uInvShift;
 			Uint32 uMask0, uMask1;
 			Uint32 uObjMask0, uObjMask1;
 
 			pDest8    = pLine8 + iPosX;
-			pDest    = (SNMaskT *)&pLine->uMask32[iPosX >> 5];
-			pObjMask = (SNMaskT *)&ObjMask[4 + (iPosX >> 5)];
+			// word-granular pointers: (iPosX >> 5) may be odd, so these cannot be SNMaskT pointers
+			pDest      = &pLine->uMask32[iPosX >> 5];
+			pObjMask32 = &ObjMask[4 + (iPosX >> 5)];
 
 			uShift    = iPosX & 0x1F;
 			uInvShift = 32 - uShift;
@@ -1343,28 +1346,28 @@ static void _RenderOBJ8(Uint8 *pLine8, SNMaskT *pLine,  const SnesRenderObj8T *p
 			}
 
 			// get objmask window
-			uObjMask0 = pObjMask->uMask32[0];
-			uObjMask1 = pObjMask->uMask32[1];
+			uObjMask0 = pObjMask32[0];
+			uObjMask1 = pObjMask32[1];
 
 			// prevent future lower priority obj from rendering, even if this obj is behind a bg!!
-			pObjMask->uMask32[0] |= uMask0;
-			pObjMask->uMask32[1] |= uMask1;
+			pObjMask32[0] |= uMask0;
+			pObjMask32[1] |= uMask1;
 
 			
 			// mask obj behind bg
 			switch (pObj->uPri)
 			{
 			case 0:		// masked behind layer 1+2+3
-				uObjMask0 |= pDest[SNPPU_BGPLANE_LAYER0].uMask32[0] | pDest[SNPPU_BGPLANE_LAYER1].uMask32[0];
-				uObjMask1 |= pDest[SNPPU_BGPLANE_LAYER0].uMask32[1] | pDest[SNPPU_BGPLANE_LAYER1].uMask32[1];
+				uObjMask0 |= pDest[SNPPU_BGPLANE_LAYER0*8 + 0] | pDest[SNPPU_BGPLANE_LAYER1*8 + 0];
+				uObjMask1 |= pDest[SNPPU_BGPLANE_LAYER0*8 + 1] | pDest[SNPPU_BGPLANE_LAYER1*8 + 1];
 				break;
 			case 1:		// masked behind layer 2+3
-				uObjMask0 |= pDest[SNPPU_BGPLANE_LAYER1].uMask32[0];
-				uObjMask1 |= pDest[SNPPU_BGPLANE_LAYER1].uMask32[1];
+				uObjMask0 |= pDest[SNPPU_BGPLANE_LAYER1*8 + 0];
+				uObjMask1 |= pDest[SNPPU_BGPLANE_LAYER1*8 + 1];
 				break;
 			case 2:		// masked behind layer 3 only
-				uObjMask0 |= pDest[SNPPU_BGPLANE_LAYER0].uMask32[0] & pDest[SNPPU_BGPLANE_LAYER1].uMask32[0];
-				uObjMask1 |= pDest[SNPPU_BGPLANE_LAYER0].uMask32[1] & pDest[SNPPU_BGPLANE_LAYER1].uMask32[1];
+				uObjMask0 |= pDest[SNPPU_BGPLANE_LAYER0*8 + 0] & pDest[SNPPU_BGPLANE_LAYER1*8 + 0];
+				uObjMask1 |= pDest[SNPPU_BGPLANE_LAYER0*8 + 1] & pDest[SNPPU_BGPLANE_LAYER1*8 + 1];
 				break;
 			case 3:		// in front of all layers
 				break;

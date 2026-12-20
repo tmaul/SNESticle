@@ -123,6 +123,14 @@ Uint8 SNCPU_TRAPFUNC SnesSystem::Read2000(SNCpuT *pCpu, Uint32 uAddr)
 
 	uAddr &= 0xFFFF;
 
+	if (uAddr >= 0x2200 && pSnes->m_pCoproc && pSnes->m_pCoproc->IsIO(uAddr))
+	{
+		pSnes->SyncCoproc();
+		Uint8 uData = pSnes->m_pCoproc->ReadIO(uAddr);
+		pSnes->UpdateIRQ();
+		return uData;
+	}
+
 /*	if (uAddr < 0x2140)
 	{
 		// ppu read
@@ -236,6 +244,14 @@ void SNCPU_TRAPFUNC SnesSystem::Write2000(SNCpuT *pCpu, Uint32 uAddr, Uint8 uDat
 	SnesSystem *pSnes = (SnesSystem *)pCpu->pUserData;
 
 	uAddr &= 0xFFFF;
+
+	if (uAddr >= 0x2200 && pSnes->m_pCoproc && pSnes->m_pCoproc->IsIO(uAddr))
+	{
+		pSnes->SyncCoproc();
+		pSnes->m_pCoproc->WriteIO(uAddr, uData);
+		pSnes->UpdateIRQ();
+		return;
+	}
 
 	if (uAddr < 0x2140)
 	{
@@ -382,7 +398,7 @@ Uint8 SNCPU_TRAPFUNC SnesSystem::Read4000(SNCpuT *pCpu, Uint32 uAddr)
         {
             Uint8 uData = pIO->m_Regs.timeup;
             pIO->m_Regs.timeup &= ~0x80;
-            SNCPUSignalIRQ(pCpu, 0);
+            pSnes->UpdateIRQ();
             return uData;
         }
     case 0x4212:	// HVBJOY
@@ -491,7 +507,7 @@ void SNCPU_TRAPFUNC SnesSystem::Write4000(SNCpuT *pCpu, Uint32 uAddr, Uint8 uDat
                     pIO->m_Regs.timeup &= ~0x80;
                 }
                 // clear IRQ
-                SNCPUSignalIRQ(pCpu, 0);
+                pSnes->UpdateIRQ();
             }
 
             // set new nmi signal
@@ -577,7 +593,7 @@ void SNCPU_TRAPFUNC SnesSystem::Write4000(SNCpuT *pCpu, Uint32 uAddr, Uint8 uDat
 
 		case 0x4211:	// TIMEUP 
 			pIO->m_Regs.timeup &= ~0x80;
-			SNCPUSignalIRQ(pCpu, 0);
+			pSnes->UpdateIRQ();
 			break;
 
 		case 0x4212:	// HVBJOY
@@ -698,6 +714,8 @@ void SNCPU_TRAPFUNC SnesSystem::WriteDSP1(SNCpuT *pCpu, Uint32 uAddr, Uint8 uDat
 SnesSystem::SnesSystem()
 {
 	m_pRom			= NULL;
+	m_pCoproc		= NULL;
+	m_iCoprocTime	= 0;
 
 	// setup cpu
 	SNCPUNew(&m_Cpu);
@@ -762,6 +780,12 @@ void SnesSystem::Reset()
 	}
 #endif 
 
+	if (m_pCoproc)
+	{
+		m_pCoproc->Reset();
+	}
+	m_iCoprocTime = 0;
+
 #if CODE_DEBUG
 	memset(_CPUHackMem, 0, sizeof(_CPUHackMem));
 #endif
@@ -800,6 +824,7 @@ void SnesSystem::SetSnesRom(SnesRom *pRom)
 #ifdef SNES_DSP1
 	m_pDsp = NULL;
 #endif 
+	m_pCoproc = NULL;
 	// set rom
 	m_pRom = pRom;
 
@@ -821,6 +846,30 @@ void SnesSystem::SetSnesRom(SnesRom *pRom)
 //////////////////////////////////////////////////////////////////////////
 
 
+
+void SnesSystem::SyncCoproc()
+{
+	if (!m_pCoproc) return;
+
+	Int32 iNow = SNCPUGetCounter(&m_Cpu, SNCPU_COUNTER_FRAME);
+	if (iNow > m_iCoprocTime)
+	{
+		m_pCoproc->Run(iNow - m_iCoprocTime);
+		m_iCoprocTime = iNow;
+	}
+	UpdateIRQ();
+}
+
+// the cpu irq line is the OR of the timer irq and the coprocessor irq
+void SnesSystem::UpdateIRQ()
+{
+	Bool bIRQ = (m_IO.m_Regs.timeup & 0x80) || (m_pCoproc && m_pCoproc->GetIRQ());
+	Bool bCurrent = (m_Cpu.uSignal & SNCPU_SIGNAL_IRQ) != 0;
+	if (bIRQ != bCurrent)
+	{
+		SNCPUSignalIRQ(&m_Cpu, bIRQ);
+	}
+}
 
 void SnesSystem::ExecuteCPU(Int32 nCycles)
 {
@@ -967,10 +1016,11 @@ void SnesSystem::ExecuteLine()
 
 	PROF_ENTER("ExecLine");
 
+    // execute CPU during scanline. The cpu is paused for dram refresh
+    // part way through the line (around dot 134).
+    ExecuteWithIRQ(SNES_REFRESHCYCLE, nHIRQCycles);
 	SNCPUConsumeCycles(&m_Cpu, SNES_LINECYCLEDELAY);
-
-    // execute CPU during scanline
-    ExecuteWithIRQ(SNES_CYCLESPERLINE - SNES_HBLANKCYCLES, nHIRQCycles);
+    ExecuteWithIRQ(SNES_CYCLESPERLINE - SNES_HBLANKCYCLES - SNES_REFRESHCYCLE, nHIRQCycles);
 
 	// set h-blank enable flag
 	m_IO.m_Regs.hvbjoy|= 0x40;
@@ -987,6 +1037,9 @@ void SnesSystem::ExecuteLine()
 
 	// clear h-blank enable flag
 	m_IO.m_Regs.hvbjoy&= ~0x40;
+
+	// let the coprocessor catch up with the cpu
+	SyncCoproc();
 	PROF_LEAVE("ExecLine");
 }
 
@@ -1002,6 +1055,7 @@ void SnesSystem::ExecuteFrame(Emu::SysInputT  *pInput, CRenderSurface *pTarget, 
 	// reset frame cycle counter
 	SNCPUResetCounter(&m_Cpu, SNCPU_COUNTER_FRAME);
     SNCPUResetCounter(&m_Cpu, SNCPU_COUNTER_LINE);
+	m_iCoprocTime = SNCPUGetCounter(&m_Cpu, SNCPU_COUNTER_FRAME);
 	SNSPCResetCounter(&m_Spc, SNCPU_COUNTER_FRAME);
 
 #if SNES_DEBUG

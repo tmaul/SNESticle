@@ -315,26 +315,12 @@ void SnesRom::SetCartInfo(SNRomInfoT *pCartInfo)
 		m_eVideoType = pCountry ? pCountry->eVideoType : SNROM_VIDEO_NTSC;
 		// guard against out of range shift counts from corrupt headers
 		m_uROMSize	  = (pCartInfo->RomSize >= 7 && pCartInfo->RomSize < 39) ? (1u << (pCartInfo->RomSize - 7)) : 0;
-		switch (pCartInfo->SRAMSize)
-		{
-		default:
-		case 0:
-			m_uSRAMSize = 0;
-			break;
-		case 1:
-			m_uSRAMSize = 16;
-			break;
-		case 2:
-			m_uSRAMSize = 32;
-			break;
-		case 3:
-			m_uSRAMSize = 64;
-			break;
-		}
+		// sram size is 1K << n bytes (stored here in kilobits)
+		m_uSRAMSize = (pCartInfo->SRAMSize >= 1 && pCartInfo->SRAMSize <= 8) ? (8u << pCartInfo->SRAMSize) : 0;
+
 		switch (pCartInfo->RomType)
 		{
 		case 0:
-		case 53:
 			m_Flags		 = SNROM_FLAG_ROM;
 			break;
 		case 1:
@@ -352,8 +338,21 @@ void SnesRom::SetCartInfo(SNRomInfoT *pCartInfo)
 		case 5:
 			m_Flags		 = SNROM_FLAG_ROM | SNROM_FLAG_SAVERAM | SNROM_FLAG_DSP1;
 			break;
-		case 19:
+		case 0x13: case 0x14: case 0x15: case 0x1A:
 			m_Flags		 = SNROM_FLAG_ROM | SNROM_FLAG_SUPERFX;
+			if (pCartInfo->RomType == 0x15 || pCartInfo->RomType == 0x1A) m_Flags |= SNROM_FLAG_SAVERAM;
+			{
+				// game pak ram size comes from the extended header (ffbd) when present,
+				// otherwise 32K (star fox has no extended header)
+				const Uint8 *pHdr = (const Uint8 *)pCartInfo;
+				Uint32 uExp = 0;
+				if ((const Uint8 *)pCartInfo >= m_pRomData + 3 && pCartInfo->License == 0x33) uExp = pHdr[-3];
+				m_uSRAMSize = (uExp >= 1 && uExp <= 8) ? (8u << uExp) : 256;
+			}
+			break;
+		case 0x34: case 0x35:
+			m_Flags		 = SNROM_FLAG_ROM | SNROM_FLAG_SA1;
+			if (pCartInfo->RomType == 0x35) m_Flags |= SNROM_FLAG_SAVERAM;
 			break;
 		case 227:
 			m_Flags		 = SNROM_FLAG_ROM | SNROM_FLAG_RAM | SNROM_FLAG_GAMEBOY;

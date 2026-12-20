@@ -74,6 +74,31 @@ static SnesMemMapT	_SnesMemMap_HiRom[]=
 };
 
 
+// super fx: rom in lorom (00-3f/80-bf:8000) and hirom (40-5f/c0-df) layouts,
+// game pak ram at 70-71/f0-f1 (the 6000-7fff mirror is mapped separately)
+static SnesMemMapT	_SnesMemMap_SuperFX[]=
+{
+	{0x00, 0x3F, 0x8000, 0xFFFF, SNCPU_CYCLE_SLOW, SNESMEM_TYPE_ROM},
+	{0x80, 0xBF, 0x8000, 0xFFFF, SNCPU_CYCLE_SLOW, SNESMEM_TYPE_ROM},
+	{0x40, 0x5F, 0x0000, 0xFFFF, SNCPU_CYCLE_SLOW, SNESMEM_TYPE_ROM},
+	{0xC0, 0xDF, 0x0000, 0xFFFF, SNCPU_CYCLE_SLOW, SNESMEM_TYPE_ROM},
+
+	{0x70, 0x71, 0x0000, 0xFFFF, SNCPU_CYCLE_SLOW, SNESMEM_TYPE_SRAM},
+	{0xF0, 0xF1, 0x0000, 0xFFFF, SNCPU_CYCLE_SLOW, SNESMEM_TYPE_SRAM},
+
+	{0x7E, 0x7F, 0x0000, 0xFFFF, SNCPU_CYCLE_SLOW, SNESMEM_TYPE_RAM},
+
+	{0x00, 0x3F, 0x0000, 0x1FFF, SNCPU_CYCLE_SLOW, SNESMEM_TYPE_LORAM},
+	{0x00, 0x3F, 0x2000, 0x3FFF, SNCPU_CYCLE_FAST, SNESMEM_TYPE_PPU0},
+	{0x00, 0x3F, 0x4000, 0x5FFF, SNCPU_CYCLE_FAST, SNESMEM_TYPE_PPU1},
+
+	{0x80, 0xBF, 0x0000, 0x1FFF, SNCPU_CYCLE_SLOW, SNESMEM_TYPE_LORAM},
+	{0x80, 0xBF, 0x2000, 0x3FFF, SNCPU_CYCLE_FAST, SNESMEM_TYPE_PPU0},
+	{0x80, 0xBF, 0x4000, 0x5FFF, SNCPU_CYCLE_FAST, SNESMEM_TYPE_PPU1},
+
+	{0, 0, 0, 0, SNESMEM_TYPE_NONE}
+};
+
 #if SNES_DSP1
 static SnesMemMapT	_SnesMemMap_HiRom_DSP1[]=
 {
@@ -262,6 +287,27 @@ void SnesSystem::MapMem(SNRomMappingE eRomMapping, Uint32 uFlags)
 	// set default traps
 	SNCPUSetTrap(&m_Cpu,     0, SNCPU_MEM_SIZE, ReadMem, WriteMem);
 	SNCPUSetMemSpeed(&m_Cpu, 0, SNCPU_MEM_SIZE, SNCPU_CYCLE_SLOW);
+
+	if (uFlags & SNROM_FLAG_SUPERFX)
+	{
+		MapMem(_SnesMemMap_SuperFX);
+
+		// 00-3f/80-bf:6000-7fff mirror the first 8K of game pak ram
+		if (m_uSramSize >= 0x2000)
+		{
+			for (Uint32 uBank = 0; uBank < 0x100; uBank++)
+			{
+				if ((uBank & 0x7F) < 0x40)
+				{
+					SNCPUSetBank(&m_Cpu, (uBank << 16) | 0x6000, 0x2000, m_SRam, TRUE);
+				}
+			}
+		}
+
+		m_Gsu.SetMemory(m_pRom->GetData(), m_pRom->GetBytes(), m_SRam, m_uSramSize);
+		m_pCoproc = &m_Gsu;
+		return;
+	}
 
 	switch (eRomMapping)
 	{

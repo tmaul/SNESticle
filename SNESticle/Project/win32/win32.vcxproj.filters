@@ -38,6 +38,9 @@
     <ClCompile Include="..\..\Source\common\sndsp1.cpp">
       <Filter>Source Files\Snes</Filter>
     </ClCompile>
+    <ClCompile Include="..\..\Source\common\sngsu.cpp">
+      <Filter>Source Files\Snes</Filter>
+    </ClCompile>
     <ClCompile Include="..\..\Source\common\snes.cpp">
       <Filter>Source Files\Snes</Filter>
     </ClCompile>
@@ -152,6 +155,12 @@
       <Filter>Source Files\Snes</Filter>
     </ClInclude>
     <ClInclude Include="..\..\Source\common\sndsp1.h">
+      <Filter>Source Files\Snes</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\Source\common\sncoproc.h">
+      <Filter>Source Files\Snes</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\Source\common\sngsu.h">
       <Filter>Source Files\Snes</Filter>
     </ClInclude>
     <ClInclude Include="..\..\Source\common\snes.h">
