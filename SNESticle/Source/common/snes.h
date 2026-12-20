@@ -27,6 +27,7 @@ extern "C" {
 
 #include "sndsp1.h"
 #include "sngsu.h"
+#include "snsa1.h"
 
 #define SNES_RAMSIZE  0x20000
 #define SNES_SRAMSIZE (256 * 1024)
@@ -87,6 +88,7 @@ private:
 	SNCoproc	*m_pCoproc;
 	Int32		m_iCoprocTime;		// frame cycle the coprocessor has been run up to
 	SNGsu		m_Gsu;
+	SNSa1		m_Sa1;
 
 	SnesRom		*m_pRom;
 

@@ -212,6 +212,7 @@
     </ClCompile>
     <ClCompile Include="..\..\Source\common\snes.cpp" />
     <ClCompile Include="..\..\Source\common\sngsu.cpp" />
+    <ClCompile Include="..\..\Source\common\snsa1.cpp" />
     <ClCompile Include="..\..\Source\common\snesreg.cpp" />
     <ClCompile Include="..\..\Source\common\snio.cpp" />
     <ClCompile Include="..\..\Source\common\snmemmap.cpp" />
@@ -255,6 +256,7 @@
     <ClInclude Include="..\..\Source\common\sndsp1.h" />
     <ClInclude Include="..\..\Source\common\sncoproc.h" />
     <ClInclude Include="..\..\Source\common\sngsu.h" />
+    <ClInclude Include="..\..\Source\common\snsa1.h" />
     <ClInclude Include="..\..\Source\common\snes.h" />
     <ClInclude Include="..\..\Source\common\snesreg.h" />
     <ClInclude Include="..\..\Source\common\snio.h" />

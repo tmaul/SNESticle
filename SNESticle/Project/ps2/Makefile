@@ -257,6 +257,7 @@ OBJS +=	sn65816.o
 OBJS +=	snmemmap.o 
 OBJS +=	sndsp1.o 
 OBJS +=	sngsu.o 
+OBJS +=	snsa1.o 
 
 #OBJS +=	snppublend_c.o 
 #OBJS +=	snppublend_mm.o 
