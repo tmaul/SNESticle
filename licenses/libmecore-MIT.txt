@@ -1,6 +1,6 @@
 libmecore (PSP Media Engine Custom Core: Mapper Library)
 https://github.com/mcidclan/psp-media-engine-custom-core
-Used by the PSP build (SNESticle/Source/psp/pspme.cpp) to run code on the Media Engine.
+Used by the PSP build (SNGEXticle/Source/psp/pspme.cpp) to run code on the Media Engine.
 
 Copyright (c) 2025 m-c/d
 

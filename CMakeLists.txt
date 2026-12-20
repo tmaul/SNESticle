@@ -1,5 +1,5 @@
 #
-# Portable build of SNESticle (Linux, macOS, Windows; x86, x86-64, ARM, ...)
+# Portable build of SNGEXticle (Linux, macOS, Windows; x86, x86-64, ARM, ...)
 #
 #   cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 #   cmake --build build
@@ -7,18 +7,18 @@
 # Targets:
 #   snescore     static library with the emulator core
 #   snheadless   command-line runner for testing and benchmarking (no dependencies)
-#   snesticle    SDL2 frontend (built when SDL2 is found)
-#   snesticle_psp  PSP EBOOT.PBP (when configured with psp-cmake from pspdev)
+#   sngexticle    SDL2 frontend (built when SDL2 is found)
+#   sngexticle_psp  PSP EBOOT.PBP (when configured with psp-cmake from pspdev)
 #
-# The Visual Studio project in SNESticle/Project/win32 remains the native
+# The Visual Studio project in SNGEXticle/Project/win32 remains the native
 # Windows (DirectX) build.
 #
 
 cmake_minimum_required(VERSION 3.10)
-project(SNESticle C CXX)
+project(SNGEXticle C CXX)
 
-option(SNESTICLE_SDL "Build the SDL2 frontend if SDL2 is available" ON)
-option(SNESTICLE_NATIVE "Optimise for the build machine's CPU (-march=native)" OFF)
+option(SNGEXTICLE_SDL "Build the SDL2 frontend if SDL2 is available" ON)
+option(SNGEXTICLE_NATIVE "Optimise for the build machine's CPU (-march=native)" OFF)
 
 set(CMAKE_CXX_STANDARD 11)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -29,13 +29,13 @@ endif()
 
 # the core assumes a little-endian cpu (as are x86, ARM and RISC-V in practice)
 include(TestBigEndian)
-test_big_endian(SNESTICLE_BIG_ENDIAN)
-if(SNESTICLE_BIG_ENDIAN)
-	message(FATAL_ERROR "SNESticle requires a little-endian target")
+test_big_endian(SNGEXTICLE_BIG_ENDIAN)
+if(SNGEXTICLE_BIG_ENDIAN)
+	message(FATAL_ERROR "SNGEXticle requires a little-endian target")
 endif()
 
 set(GEP ${CMAKE_CURRENT_SOURCE_DIR}/Gep)
-set(SNS ${CMAKE_CURRENT_SOURCE_DIR}/SNESticle/Source)
+set(SNS ${CMAKE_CURRENT_SOURCE_DIR}/SNGEXticle/Source)
 
 file(GLOB SNESCORE_SOURCES
 	${SNS}/common/*.c
@@ -58,7 +58,7 @@ list(APPEND SNESCORE_SOURCES
 
 add_library(snescore STATIC ${SNESCORE_SOURCES})
 
-# the portable headers must come first: SNESticle/Source/win32 has its own types.h
+# the portable headers must come first: SNGEXticle/Source/win32 has its own types.h
 target_include_directories(snescore PUBLIC
 	${GEP}/Include/portable
 	${GEP}/Include/common
@@ -79,7 +79,7 @@ if(MSVC)
 else()
 	target_compile_options(snescore PRIVATE -Wall -Wno-unused -Wno-misleading-indentation
 		$<$<COMPILE_LANGUAGE:CXX>:-Wno-write-strings>)
-	if(SNESTICLE_NATIVE)
+	if(SNGEXTICLE_NATIVE)
 		target_compile_options(snescore PUBLIC -march=native)
 	endif()
 endif()
@@ -93,32 +93,32 @@ if(PSP)
 	# PSP homebrew (pspdev toolchain):
 	#   psp-cmake -S . -B build-psp && cmake --build build-psp
 	# produces build-psp/EBOOT.PBP
-	add_executable(snesticle_psp
+	add_executable(sngexticle_psp
 		${SNS}/psp/pspmain.cpp
 		${SNS}/psp/pspvideo.cpp
 		${SNS}/psp/pspsound.cpp
 		${SNS}/psp/pspme.cpp
 	)
-	target_link_libraries(snesticle_psp PRIVATE snescore
+	target_link_libraries(sngexticle_psp PRIVATE snescore
 		pspdebug pspgu pspge pspdisplay pspaudio pspctrl psppower psprtc)
-	target_compile_options(snesticle_psp PRIVATE -Wall -Wno-unused -Wno-write-strings)
+	target_compile_options(sngexticle_psp PRIVATE -Wall -Wno-unused -Wno-write-strings)
 
-	# Sound mixing on the Media Engine needs mcidclan's libmecore (MIT):
-	# https://github.com/mcidclan/psp-media-engine-custom-core
-	# Without it the mixer runs on the main CPU.
+	# Sound mixing and colour math on the Media Engine need mcidclan's
+	# libmecore (MIT): https://github.com/mcidclan/psp-media-engine-custom-core
+	# Without it both run on the main CPU.
 	find_library(MECORE_LIB me-core)
 	find_path(MECORE_INCLUDE me-core-mapper/me-core.h)
 	if(MECORE_LIB AND MECORE_INCLUDE)
-		message(STATUS "libmecore found: sound mixing can run on the Media Engine")
-		target_compile_definitions(snesticle_psp PRIVATE PSP_HAVE_MECORE=1)
-		target_link_libraries(snesticle_psp PRIVATE ${MECORE_LIB})
+		message(STATUS "libmecore found: sound mixing and colour math can run on the Media Engine")
+		target_compile_definitions(sngexticle_psp PRIVATE PSP_HAVE_MECORE=1)
+		target_link_libraries(sngexticle_psp PRIVATE ${MECORE_LIB})
 	else()
-		message(STATUS "libmecore not found: sound mixing runs on the main CPU")
+		message(STATUS "libmecore not found: sound mixing and colour math run on the main CPU")
 	endif()
 
 	create_pbp_file(
-		TARGET snesticle_psp
-		TITLE "SNESticle"
+		TARGET sngexticle_psp
+		TITLE "SNGEXticle"
 		BUILD_PRX
 	)
 	return()
@@ -127,21 +127,21 @@ endif()
 add_executable(snheadless ${SNS}/portable/snheadless.cpp)
 target_link_libraries(snheadless PRIVATE snescore)
 
-if(SNESTICLE_SDL)
+if(SNGEXTICLE_SDL)
 	find_package(SDL2 QUIET)
 	if(SDL2_FOUND)
-		add_executable(snesticle ${SNS}/portable/sdlmain.cpp)
+		add_executable(sngexticle ${SNS}/portable/sdlmain.cpp)
 		if(TARGET SDL2::SDL2)
 			if(TARGET SDL2::SDL2main)
-				target_link_libraries(snesticle PRIVATE SDL2::SDL2main)
+				target_link_libraries(sngexticle PRIVATE SDL2::SDL2main)
 			endif()
-			target_link_libraries(snesticle PRIVATE snescore SDL2::SDL2)
+			target_link_libraries(sngexticle PRIVATE snescore SDL2::SDL2)
 		else()
 			# older SDL2 config files only set variables
-			target_include_directories(snesticle PRIVATE ${SDL2_INCLUDE_DIRS})
-			target_link_libraries(snesticle PRIVATE snescore ${SDL2_LIBRARIES})
+			target_include_directories(sngexticle PRIVATE ${SDL2_INCLUDE_DIRS})
+			target_link_libraries(sngexticle PRIVATE snescore ${SDL2_LIBRARIES})
 		endif()
 	else()
-		message(STATUS "SDL2 not found: building without the snesticle frontend")
+		message(STATUS "SDL2 not found: building without the sngexticle frontend")
 	endif()
 endif()
