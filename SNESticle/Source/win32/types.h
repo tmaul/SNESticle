@@ -38,14 +38,23 @@ typedef unsigned short		Uint16;
 typedef signed short		Int16;
 typedef unsigned int		Uint32;
 typedef signed int			Int32;
+#if defined(_MSC_VER)
 typedef unsigned __int64	Uint64;
 typedef signed __int64		Int64;
+#else
+typedef unsigned long long	Uint64;
+typedef signed long long	Int64;
+#endif
 typedef char				Char;
 typedef unsigned char		Bool;
 typedef float				Float32;
 typedef double				Float64;
 
 #define _ALIGN(__Align) 
+#if defined(_MSC_VER)
 #define _INLINE _inline
+#else
+#define _INLINE inline
+#endif
 
 #endif

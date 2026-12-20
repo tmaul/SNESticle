@@ -67,7 +67,7 @@ static inline Int32 _Cos15(Int32 iAngle)
 struct SNDSP1CmdInfoT
 {
 	Uint8	nParams;
-	Uint8	nResults;
+	Uint16	nResults;
 };
 
 // indexed by command & 0x3F (the chip ignores the upper two bits)
@@ -229,9 +229,9 @@ Uint8 SNDSP1::ReadData(Uint32 uAddr)
 	Uint16 uWord;
 	Uint32 uIndex = m_uOutPos >> 1;
 
-	if ((m_uCmd & 0x0F) == 0x0F && (m_uCmd & 0x10))
+	if ((m_uCmd & 0x07) == 0x07 && (m_uCmd & 0x10))
 	{
-		// memory dump (1Fh family): the data rom is not available, return zero
+		// memory dump (17h/1Fh/37h/3Fh): the data rom is not available, return zero
 		uWord = 0;
 	}
 	else
