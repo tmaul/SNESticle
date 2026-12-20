@@ -33,6 +33,7 @@
 #define ME_MAXSAMPLES		1024		// samples in one frame (32000/50 plus the frontend's nudging)
 #define ME_ALIVE			0x4D454F4B
 #define ME_TIMEOUT_US		200000
+#define ME_RESET_BITS		0x14		// the Media Engine's bits in HW_SYS_RESET_ENABLE (libmecore's SC_HW_RESET)
 
 enum
 {
@@ -102,7 +103,8 @@ struct MeMixerT
 
 static MeMixerT		_Me;
 
-// handshake: [0] jobs submitted, [1] jobs done, [2] ME_ALIVE once the Media Engine runs
+// handshake: [0] jobs submitted, [1] jobs done, [2] ME_ALIVE once the Media Engine runs,
+// [3] set when the PSP resumes from sleep (by the system event handler)
 #if PSP_HAVE_MECORE
 meLibSetSharedUncached32(16);
 #else
@@ -111,6 +113,7 @@ static volatile Uint32 meLibSharedMemory[16];
 #define _uSubmitted	(meLibSharedMemory[0])
 #define _uDone		(meLibSharedMemory[1])
 #define _uAlive		(meLibSharedMemory[2])
+#define _uWoke		(meLibSharedMemory[3])
 
 static SnesSystem	*_pSnes;
 static Int32		_iLog;				// log the main DSP is writing into
@@ -119,7 +122,6 @@ static Bool			_bMeStarted;		// the Media Engine runs our loop
 static Bool			_bUseMe;			// jobs go to the Media Engine
 static Bool			_bPending;			// a job is on the Media Engine
 static Bool			_bPrxLoaded;
-static volatile Bool _bWoke;			// the PSP came back from sleep (the Media Engine lost its code)
 
 //
 // runs one job (on the Media Engine, or on the main CPU)
@@ -210,18 +212,43 @@ void meLibOnProcess()
 // main CPU side
 //
 
+// Called by the kernel's system event dispatcher, in kernel mode and with the kernel's $gp. It must
+// not touch our small globals (the compiler reaches them through $gp), so it uses only the hardware
+// register and the uncached shared words, whose addresses are absolute.
 static int _MeEventHandler(int iEvent)
 {
-	// resume from sleep: the Media Engine was powered down
-	if (iEvent == 0x00010005) _bWoke = TRUE;
+	if (iEvent == 0x00000402 || iEvent == 0x00010005)
+	{
+		// going to sleep, or back from it: keep the Media Engine in reset (as libmecore's suspend
+		// handler does on sleep) until the main thread loads its code again
+		HW_SYS_RESET_ENABLE |= ME_RESET_BITS;
+		meLibSync();
+		if (iEvent == 0x00010005) _uWoke = 1;
+	}
 	return 0;
 }
 
+// kcall'd: runs in kernel mode with the kernel's $gp, so no globals here either
 static int _MeResetKernel()
 {
 	// copies libmecore's handler to the Media Engine's reset vector and resets it
 	meLibReset();
 	return 0;
+}
+
+static int _MeHoldResetKernel()
+{
+	HW_SYS_RESET_ENABLE |= ME_RESET_BITS;
+	meLibSync();
+	return 0;
+}
+
+// Holds the Media Engine in reset while it does not mix, so that it draws no power and cannot touch
+// memory; _MeBoot starts it again.
+static void _MeHalt()
+{
+	if (_bMeStarted) kcall(_MeHoldResetKernel, 0);
+	_bMeStarted = FALSE;
 }
 
 static Bool _MeBoot()
@@ -239,7 +266,11 @@ static Bool _MeBoot()
 	if (kcall(_MeResetKernel, 0) < 0) return FALSE;
 
 	for (int i = 0; i < 100 && _uAlive != ME_ALIVE; i++) sceKernelDelayThread(1000);
-	return _uAlive == ME_ALIVE;
+	if (_uAlive == ME_ALIVE) return TRUE;
+
+	// it did not start: keep it from running whatever it found
+	kcall(_MeHoldResetKernel, 0);
+	return FALSE;
 }
 
 #else
@@ -247,6 +278,11 @@ static Bool _MeBoot()
 static Bool _MeBoot()
 {
 	return FALSE;
+}
+
+static void _MeHalt()
+{
+	_bMeStarted = FALSE;
 }
 
 #endif
@@ -264,6 +300,31 @@ static void _TakeBackFromMe()
 	sceKernelDcacheInvalidateRange(&_Result, sizeof(_Result));
 }
 
+// the mixer's state was lost: start again from the main DSP's registers, with the voices silent
+static void _ResyncSilent()
+{
+	_uPendingCmd |= MECMD_RESET | MECMD_RESTORE;
+	_pSnes->GetSpcDsp()->SaveState(&_Job.State);
+	memset(_Job.State.m_Channels, 0, sizeof(_Job.State.m_Channels));
+	_MarkAllPagesDirty();
+	_Result.nSamples = 0;
+}
+
+// After sleep the Media Engine has lost its code (it is held in reset). If it was mixing, it is
+// started again and the job it was running is lost; if the main CPU mixes, nothing was lost.
+static void _RestartAfterWake()
+{
+	_uWoke = 0;
+	_bMeStarted = FALSE;
+	if (!_bUseMe) return;
+
+	_bPending = FALSE;
+	_TakeBackFromMe();
+	_bMeStarted = _MeBoot();
+	_bUseMe = _bMeStarted;
+	_ResyncSilent();
+}
+
 static Bool _WaitMe()
 {
 	if (!_bPending) return TRUE;
@@ -271,19 +332,20 @@ static Bool _WaitMe()
 	Uint32 uStart = sceKernelGetSystemTimeLow();
 	while (_uDone != _uSubmitted)
 	{
+		if (_uWoke)
+		{
+			// slept while the job ran
+			_RestartAfterWake();
+			return FALSE;
+		}
 		if (sceKernelGetSystemTimeLow() - uStart > ME_TIMEOUT_US)
 		{
-			// lost (it should take about a millisecond): mix on the main CPU from now on. The
-			// voices restart silent; the registers come from the main DSP.
+			// lost (it should take about a millisecond): mix on the main CPU from now on
+			_MeHalt();
 			_bPending = FALSE;
 			_bUseMe = FALSE;
-			_bMeStarted = FALSE;
 			_TakeBackFromMe();
-			_uPendingCmd |= MECMD_RESET | MECMD_RESTORE;
-			_pSnes->GetSpcDsp()->SaveState(&_Job.State);
-			memset(_Job.State.m_Channels, 0, sizeof(_Job.State.m_Channels));
-			_MarkAllPagesDirty();
-			_Result.nSamples = 0;
+			_ResyncSilent();
 			return FALSE;
 		}
 	}
@@ -372,11 +434,13 @@ void PspMeAudioInit(SnesSystem *pSnes, Bool bUseMe)
 void PspMeAudioShutdown()
 {
 	_WaitMe();
+	_MeHalt();
 	_pSnes->GetSpcDsp()->SetWriteLog(NULL, 0);
 }
 
 Bool PspMeAudioSetUseMe(Bool bUseMe)
 {
+	if (_uWoke) _RestartAfterWake();
 	if (bUseMe == _bUseMe) return _bUseMe;
 
 	_WaitMe();
@@ -388,6 +452,7 @@ Bool PspMeAudioSetUseMe(Bool bUseMe)
 		_bUseMe = _bMeStarted;
 	} else
 	{
+		_MeHalt();
 		_TakeBackFromMe();
 		_bUseMe = FALSE;
 	}
@@ -401,19 +466,7 @@ Bool PspMeAudioUsingMe()
 
 void PspMeAudioFrame(CMixBuffer *pOut, Int32 nSamples)
 {
-	if (_bWoke && _bUseMe)
-	{
-		// after sleep the Media Engine starts again with the voices silent
-		_bWoke = FALSE;
-		_bPending = FALSE;
-		_bMeStarted = _MeBoot();
-		_bUseMe = _bMeStarted;
-		if (!_bUseMe) _TakeBackFromMe();
-		_uPendingCmd |= MECMD_RESET | MECMD_RESTORE;
-		_pSnes->GetSpcDsp()->SaveState(&_Job.State);
-		memset(_Job.State.m_Channels, 0, sizeof(_Job.State.m_Channels));
-		_MarkAllPagesDirty();
-	}
+	if (_uWoke) _RestartAfterWake();
 
 	// the previous frame's samples (on the Media Engine they are ready one frame later)
 	_WaitMe();
@@ -440,7 +493,7 @@ void PspMeAudioReset()
 void PspMeAudioRestore(const SnesStateT *pState)
 {
 	PspMeAudioFinish(NULL);
-	_uPendingCmd = MECMD_RESTORE;
+	_uPendingCmd |= MECMD_RESTORE;		// after a reset still pending (a state loaded right after a ROM)
 	_Job.State = pState->SPCDSP;
 	_pSnes->GetSpcDsp()->ClearWriteLog();
 	_MarkAllPagesDirty();
@@ -466,7 +519,12 @@ void PspMeAudioPatchState(SnesStateT *pState)
 	memcpy(KeepRight, _Result.Right, nKeepSamples * sizeof(Int16));
 
 	_StartJob(0, uCmd | MECMD_SAVE, FALSE);
-	_WaitMe();
+	if (!_WaitMe())
+	{
+		// the mixer was lost (see _WaitMe): it restarts with the voices silent
+		memset(pState->SPCDSP.m_Channels, 0, sizeof(pState->SPCDSP.m_Channels));
+		return;
+	}
 	memcpy(pState->SPCDSP.m_Channels, _Result.State.m_Channels, sizeof(pState->SPCDSP.m_Channels));
 
 	// put back the frame's samples that were waiting to be output
