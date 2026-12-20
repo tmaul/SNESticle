@@ -37,7 +37,20 @@ private:
 	Uint16	ReadRamWord(Uint32 uAddr);
 	void	WriteRamWord(Uint32 uAddr, Uint16 uData);
 
-	Uint8	FetchByte();
+	// instruction fetch: a code cache hit is inlined, everything else goes to FetchByteSlow
+	Uint8	FetchByte()
+	{
+		Uint16 uAddr = m_R[15];
+		Uint32 uIndex = uAddr & (SNGSU_CACHE_SIZE - 1);
+		if ((Uint16)(uAddr - m_uCBR) < SNGSU_CACHE_SIZE && (m_uCacheValid & (1u << (uIndex >> 4))))
+		{
+			m_R[15] = (Uint16)(uAddr + 1);
+			m_nCycles += 1;
+			return m_Cache[uIndex];
+		}
+		return FetchByteSlow();
+	}
+	Uint8	FetchByteSlow();
 	void	FetchPipe();
 	void	Start();
 	void	Stop();

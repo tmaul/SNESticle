@@ -135,7 +135,7 @@ void SNGsu::FlushCache(Uint16 uBase)
 	m_uCacheValid = 0;
 }
 
-Uint8 SNGsu::FetchByte()
+Uint8 SNGsu::FetchByteSlow()
 {
 	Uint16 uAddr = m_R[15];
 	Uint8 uData;
@@ -346,16 +346,25 @@ void SNGsu::Run(Int32 nCycles)
 
 	Int32 iClockShift = (m_uCLSR & 1) ? 0 : 1;	// master clocks per gsu cycle: 2 at 10.7MHz
 
-	while (m_bGo && m_iBudget > 0)
+	// the budget is kept in a local so it can stay in a register (Step never touches it)
+	Int32 iBudget = m_iBudget;
+	while (m_bGo && iBudget > 0)
 	{
 		m_nCycles = 0;
 		Step();
-		m_iBudget -= (m_nCycles ? m_nCycles : 1) << iClockShift;
+		iBudget -= (m_nCycles ? m_nCycles : 1) << iClockShift;
 	}
 
-	if (!m_bGo) m_iBudget = 0;
+	m_iBudget = m_bGo ? iBudget : 0;
 }
 
+// Step is only called from the Run loop; inlining it there saves a call and the
+// save/restore of its many registers on every GSU instruction
+#if defined(__GNUC__)
+__attribute__((always_inline)) inline
+#elif defined(_MSC_VER)
+__forceinline
+#endif
 void SNGsu::Step()
 {
 	Uint8 uOp = m_uPipe;
@@ -363,7 +372,7 @@ void SNGsu::Step()
 	Uint32 s  = m_uSreg;
 	Uint32 d  = m_uDreg;
 	Uint16 Rs = m_R[s];
-	Uint32 uAlt = (m_bAlt1 ? 1 : 0) | (m_bAlt2 ? 2 : 0);
+	Uint32 uAlt = m_bAlt1 | (m_bAlt2 << 1);	// the flags are always 0 or 1
 	Uint8 uNewPBR = m_uPBR;
 	Bool bNewPBR = FALSE;
 	Bool bPrefix = FALSE;		// prefix and branch opcodes keep the prefix state

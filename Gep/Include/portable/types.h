@@ -29,8 +29,10 @@ typedef uint8_t			Uint8;
 typedef int8_t			Int8;
 typedef uint16_t		Uint16;
 typedef int16_t			Int16;
-typedef uint32_t		Uint32;
-typedef int32_t			Int32;
+// int rather than int32_t: some C libraries (newlib on the PSP and other MIPS
+// targets) define int32_t as long, and the code base assumes Int32 == int
+typedef unsigned int	Uint32;
+typedef int				Int32;
 typedef uint64_t		Uint64;
 typedef int64_t			Int64;
 typedef char			Char;

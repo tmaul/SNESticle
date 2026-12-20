@@ -8,6 +8,7 @@
 #   snescore     static library with the emulator core
 #   snheadless   command-line runner for testing and benchmarking (no dependencies)
 #   snesticle    SDL2 frontend (built when SDL2 is found)
+#   snesticle_psp  PSP EBOOT.PBP (when configured with psp-cmake from pspdev)
 #
 # The Visual Studio project in SNESticle/Project/win32 remains the native
 # Windows (DirectX) build.
@@ -86,6 +87,25 @@ endif()
 find_library(MATH_LIBRARY m)
 if(MATH_LIBRARY)
 	target_link_libraries(snescore PUBLIC ${MATH_LIBRARY})
+endif()
+
+if(PSP)
+	# PSP homebrew (pspdev toolchain):
+	#   psp-cmake -S . -B build-psp && cmake --build build-psp
+	# produces build-psp/EBOOT.PBP
+	add_executable(snesticle_psp
+		${SNS}/psp/pspmain.cpp
+		${SNS}/psp/pspvideo.cpp
+		${SNS}/psp/pspsound.cpp
+	)
+	target_link_libraries(snesticle_psp PRIVATE snescore
+		pspdebug pspgu pspge pspdisplay pspaudio pspctrl psppower psprtc)
+	target_compile_options(snesticle_psp PRIVATE -Wall -Wno-unused -Wno-write-strings)
+	create_pbp_file(
+		TARGET snesticle_psp
+		TITLE "SNESticle"
+	)
+	return()
 endif()
 
 add_executable(snheadless ${SNS}/portable/snheadless.cpp)

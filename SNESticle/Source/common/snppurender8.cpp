@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
+#include <stdint.h>
 #include "types.h"
 #include "console.h"
 #include "snppu.h"
@@ -15,6 +16,17 @@
 
 #define SNPPU_BGPLANE_SIZE 48
 #define SNPPURENDER_CHR64 (TRUE)
+
+// 64-bit hosts decode 8 pixels in one 64-bit word; 32-bit hosts (PSP, 32-bit x86/ARM)
+// use two 32-bit halves, which gives identical results (no carries cross a pixel byte)
+// without the cost of emulated 64-bit shifts
+#ifndef SNPPURENDER_NATIVE64
+#if defined(UINTPTR_MAX) && (UINTPTR_MAX > 0xFFFFFFFFu)
+#define SNPPURENDER_NATIVE64 (TRUE)
+#else
+#define SNPPURENDER_NATIVE64 (FALSE)
+#endif
+#endif
 
 static void _FetchMode7(Uint8 *pLine, SnesPPU *pPPU, Int32 iLine, SNMaskT *pPriority, SNMaskT *pOpaque);
 
@@ -549,19 +561,30 @@ static void _FetchCHR2_64(const Uint16 *pVram, Uint32 uBaseAddr, const SnesRende
 		uMask = uPlane0 | uPlane1;
 		uMask = pHFlip[uMask];
 
+#if SNPPURENDER_NATIVE64
 		// get palette bits
 		uTile0  =  pPalLookup[pTiles->uPal];
 
 		// decode tile
 		uTile0 |= (*pLookup)[uPlane0] << 0;
 		uTile0 |= (*pLookup)[uPlane1] << 1;
+#endif
 
 		pMask[ 0] = uMask;
 		pMask[SNPPU_BGPLANE_SIZE] = (pTiles->uPal & 8) ? uMask : 0;
 		pMask++;
 
 		// store tile data
+#if SNPPURENDER_NATIVE64
 		((Uint64 *)pDest)[0] = uTile0;
+#else
+		{
+			const SnesChrLookupT *pLookup32 = pFlip->pLookup;
+			Uint32 uPal = (Uint32)pPalLookup[pTiles->uPal];	// the same byte in every pixel
+			((Uint32 *)pDest)[0] = uPal | (*pLookup32)[uPlane0][0] | ((*pLookup32)[uPlane1][0] << 1);
+			((Uint32 *)pDest)[1] = uPal | (*pLookup32)[uPlane0][1] | ((*pLookup32)[uPlane1][1] << 1);
+		}
+#endif
 
 		pDest+=8;
 		pTiles++;
@@ -618,6 +641,7 @@ static void _FetchCHR4_64(const Uint16 *pVram, Uint32 uBaseAddr, const SnesRende
 		uMask = pHFlip[uMask];
 
 
+#if SNPPURENDER_NATIVE64
 		// get palette bits
 		uTile0  = _SnesPPU_Tile4PalLookup64[pTiles->uPal];
 
@@ -626,6 +650,7 @@ static void _FetchCHR4_64(const Uint16 *pVram, Uint32 uBaseAddr, const SnesRende
 		uTile0 |= (*pLookup)[uPlane1] << 1;
 		uTile0 |= (*pLookup)[uPlane2] << 2;
 		uTile0 |= (*pLookup)[uPlane3] << 3;
+#endif
 
 		// store mask
 		pMask[ 0] = uMask;
@@ -633,7 +658,18 @@ static void _FetchCHR4_64(const Uint16 *pVram, Uint32 uBaseAddr, const SnesRende
 		pMask++;
 
 		// store tile data
+#if SNPPURENDER_NATIVE64
 		((Uint64 *)pDest)[0] = uTile0;
+#else
+		{
+			const SnesChrLookupT *pLookup32 = pFlip->pLookup;
+			Uint32 uPal = (Uint32)_SnesPPU_Tile4PalLookup64[pTiles->uPal];
+			((Uint32 *)pDest)[0] = uPal | (*pLookup32)[uPlane0][0] | ((*pLookup32)[uPlane1][0] << 1)
+				| ((*pLookup32)[uPlane2][0] << 2) | ((*pLookup32)[uPlane3][0] << 3);
+			((Uint32 *)pDest)[1] = uPal | (*pLookup32)[uPlane0][1] | ((*pLookup32)[uPlane1][1] << 1)
+				| ((*pLookup32)[uPlane2][1] << 2) | ((*pLookup32)[uPlane3][1] << 3);
+		}
+#endif
 
 		pDest+=8;
 		pTiles++;
@@ -685,6 +721,7 @@ static void _FetchCHR8_64(const Uint16 *pVram, Uint32 uBaseAddr, const SnesRende
 		uMask = uPlane0 | uPlane1 | uPlane2 | uPlane3 | uPlane4 | uPlane5 | uPlane6 | uPlane7;
 		uMask = pHFlip[uMask];
 
+#if SNPPURENDER_NATIVE64
 		// decode tile
 		uTile0  = (*pLookup)[uPlane0] << 0;
 		uTile0 |= (*pLookup)[uPlane1] << 1;
@@ -694,13 +731,28 @@ static void _FetchCHR8_64(const Uint16 *pVram, Uint32 uBaseAddr, const SnesRende
 		uTile0 |= (*pLookup)[uPlane5] << 5;
 		uTile0 |= (*pLookup)[uPlane6] << 6;
 		uTile0 |= (*pLookup)[uPlane7] << 7;
+#endif
 
 		pMask[ 0] = uMask;
 		pMask[SNPPU_BGPLANE_SIZE] = (pTiles->uPal & 8) ? uMask : 0;
 		pMask++;
 
 		// store tile data
+#if SNPPURENDER_NATIVE64
 		((Uint64 *)pDest)[0] = uTile0;
+#else
+		{
+			const SnesChrLookupT *pLookup32 = pFlip->pLookup;
+			for (Int32 iHalf = 0; iHalf < 2; iHalf++)
+			{
+				((Uint32 *)pDest)[iHalf] =
+					  ((*pLookup32)[uPlane0][iHalf] << 0) | ((*pLookup32)[uPlane1][iHalf] << 1)
+					| ((*pLookup32)[uPlane2][iHalf] << 2) | ((*pLookup32)[uPlane3][iHalf] << 3)
+					| ((*pLookup32)[uPlane4][iHalf] << 4) | ((*pLookup32)[uPlane5][iHalf] << 5)
+					| ((*pLookup32)[uPlane6][iHalf] << 6) | ((*pLookup32)[uPlane7][iHalf] << 7);
+			}
+		}
+#endif
 
 		pDest+=8;
 		pTiles++;
