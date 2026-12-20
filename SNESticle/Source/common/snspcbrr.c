@@ -73,8 +73,7 @@ static void _SNSpcBRRFilter(Int16 *pOut, Int16 *pIn, Int32 nSamples, Int32 eFilt
 		iPrev1 = iPrev0;
 		iPrev0 = iSample;
 
-		iPrev0<<=16;
-		iPrev0>>=16;
+		iPrev0 = (Int16)iPrev0;
 
 		// clamp sample to 16-bit range
 		
@@ -175,10 +174,9 @@ static void _SNSpcBRRFilter2(Int32 *pOut, Int16 *pIn, Int32 nSamples, Int32 eFil
 		// clamp sample to 16-bit range
 		if (iSample >  iMax) iSample = iMax;
 		if (iSample <  iMin) iSample = iMin;
-		iSample<<=1;
+		iSample*=2;
 
-		iSample<<=16;
-		iSample>>=16;
+		iSample = (Int16)iSample;
 
 		// write sample
 		*pOut = iSample;
@@ -216,7 +214,7 @@ static void _SNSpcBRRFilter3(Int16 *pOut, Int16 *pIn, Int32 nSamples, Int32 eFil
 		// clamp sample to 16-bit range
 		if (iSample >  iMax) iSample = iMax;
 		if (iSample <  iMin) iSample = iMin;
-		iSample<<=1;
+		iSample*=2;
 
 		// write sample
 		*pOut = iSample;
@@ -255,12 +253,12 @@ static void _SNSpcBRRFilter4(Int16 *pOut, Int16 *pIn, Int32 nSamples, Int32 eFil
 
 		// rotate sample queue
 		iPrev1 = iPrev0;
-		iPrev0 = iSample << 1;
+		iPrev0 = iSample * 2;
 
 		// clamp sample to 16-bit range
 		if (iSample >  iMax) iSample = iMax;
 		if (iSample <  iMin) iSample = iMin;
-		iSample<<=1;
+		iSample*=2;
 
 		// write sample
 		*pOut = iSample;
@@ -298,8 +296,8 @@ Uint8 SNSpcBRRDecode(Uint8 *pBRRBlock, Int16 *pOut, Int32 iPrev0, Int32 iPrev1)
 	for (iByte=0; iByte< 8; iByte++)
 	{
 		Int32 iData = *pBRRBlock++;
-		pDecode[0] = ((iData << 24) >> 28) << uRange; // upper nibble
-		pDecode[1] = ((iData << 28) >> 28) << uRange; // lower nibble
+		pDecode[0] = (((Int32)(Int8)iData) >> 4) * (1 << uRange); // upper nibble
+		pDecode[1] = (((Int32)(Int8)(iData << 4)) >> 4) * (1 << uRange); // lower nibble
 		pDecode+=2;
 	}
 

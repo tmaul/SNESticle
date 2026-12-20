@@ -118,7 +118,8 @@ void SNSpcDspMix::BuildLookupTables(Uint32 nSampleRate)
 	int i;
 	Uint32 uFactor;
 
-	uFactor = nSampleRate * 0x10000 / SNSPCDSP_SAMPLERATE;
+	// 64-bit intermediate: nSampleRate * 0x10000 overflows 32 bits above 65535 Hz (88.2k/96k output)
+	uFactor = (Uint32)(((Uint64)nSampleRate * 0x10000) / SNSPCDSP_SAMPLERATE);
 
 	for (i=0; i < 16; i++)
 	{
@@ -967,21 +968,10 @@ void _MixChannelEcho(Int32 *pOutLeft, Int32 *pOutRight, SNSpcEchoSampleT *pEchoL
 
 static void _SNSpcDspMemset64(Uint64 *pDest, Int32 nDwords)
 {
-	while (nDwords>=4)
+	// memset avoids unaligned 64-bit stores (_ALIGN is a no-op on win32)
+	if (nDwords > 0)
 	{
-		pDest[0] = 0;
-		pDest[1] = 0;
-		pDest[2] = 0;
-		pDest[3] = 0;
-		pDest+=4;
-		nDwords-=4;
-	}
-
-	while (nDwords > 0)
-	{
-		pDest[0] = 0;
-		pDest+=1;
-		nDwords-=1;
+		memset(pDest, 0, (size_t)nDwords * sizeof(Uint64));
 	}
 }
 
@@ -1084,7 +1074,7 @@ void _MixEcho(Int16 *pOut, Int32 *pMain, SNSpcEchoSampleT *pEcho, Int32 nSamples
 	Int32 iMin = -0x8000;
 	Int32 iMax = 0x7FFF;
 
-	iEchoVol <<= 7;
+	iEchoVol *= 128;
 	while (nSamples > 0)
 	{
 		Int32 iSample0, iSample1;
@@ -1325,7 +1315,7 @@ void SNSpcDspMixFull::Mix(CMixBuffer *pMixBuf)
 	}
 
 	pMixBuf->GetFormat(&nSampleRate, &nSampleBits, &nSampleChannels);
-	if (nSampleBits!=16) return;
+	if (nSampleBits!=16 || nSampleRate==0) return;
 
 	// get number of samples needed to mix
 	nTotalSamples = pMixBuf->GetOutputSamples();

@@ -275,17 +275,22 @@ Read 16-bit value from dp does not wrap!
 
 static __inline Uint8 _SNSPCFetch8(SNSpcT *pCpu, Uint32 uAddr)
 {
+	// the SPC700 address space is 16 bits: wrap instead of indexing past the memory array
+	uAddr &= 0xFFFF;
 	return pCpu->Mem[uAddr];
 }
 
 static __inline Uint16 _SNSPCFetch16(SNSpcT *pCpu, Uint32 uAddr)
 {
-	return pCpu->Mem[uAddr] | (pCpu->Mem[uAddr+1]<<8);
+	uAddr &= 0xFFFF;
+	return pCpu->Mem[uAddr] | (pCpu->Mem[(uAddr+1) & 0xFFFF]<<8);
 }
 
 
 static __inline Uint8 __SNSPCRead8(SNSpcT *pCpu, Uint32 uAddr)
 {
+	// the SPC700 address space is 16 bits: wrap instead of indexing past the memory array
+	uAddr &= 0xFFFF;
 	if (uAddr >= 0xF0 && uAddr < 0x100)
 	{
 		return pCpu->pReadTrapFunc(pCpu, uAddr);
@@ -312,6 +317,8 @@ static Uint16 _SNSPCRead16(SNSpcT *pCpu, Uint32 Addr)
 
 static __inline void  __SNSPCWrite8(SNSpcT *pCpu, Uint32 uAddr, Uint8 uData)
 {
+	// the SPC700 address space is 16 bits: wrap instead of indexing past the memory array
+	uAddr &= 0xFFFF;
 	// don't write to rom area
 	if (uAddr < SNSPC_ROM_ADDR)
 	{
