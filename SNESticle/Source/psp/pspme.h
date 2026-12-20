@@ -48,4 +48,23 @@ void	PspMeAudioRestore(const SnesStateT *pState);
 // full mixer is idle in this mode, so its copy would be stale).
 void	PspMeAudioPatchState(SnesStateT *pState);
 
+//
+// Color math on the Media Engine: while it mixes the sound, the Media Engine also does the color
+// math of the lines that need it (SNPPUBlendMathLine), as the PPU hands them over during the frame.
+//
+
+union SNMaskT;
+
+// On by default; when off (or when the Media Engine is not in use) the main CPU does it.
+void	PspMeBlendSetEnabled(Bool bEnable);
+Bool	PspMeBlendUsingMe();
+
+// Hands over a line (see ISNPPUPaletteLineSink::MathLine); FALSE if the Media Engine cannot take it.
+Bool	PspMeBlendLine(Uint32 *pOut, const Uint8 *pMain8, const Uint8 *pSub8, const Uint32 *pFull, const Uint32 *pHalf,
+			const SNMaskT *pColorMask, Uint32 uFixed32, Bool bAddSub, Uint32 uIntensity, Uint32 uPaletteSerial);
+
+// Waits until every line handed over is in memory (before the GPU reads the frame, and before the
+// next frame).
+void	PspMeBlendFinish();
+
 #endif

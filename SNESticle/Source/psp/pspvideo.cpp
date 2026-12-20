@@ -13,6 +13,7 @@
 #include "rendersurface.h"
 #include "snppurender.h"
 #include "snppublend_c.h"
+#include "pspme.h"
 
 // frame buffers in VRAM (relative addresses), 512 pixels per line, 32 bits per pixel
 #define FRAME_STRIDE	512
@@ -46,40 +47,49 @@ static Bool _bAny8;					// some line of the frame is 8-bit
 class CPaletteLineSink : public ISNPPUPaletteLineSink
 {
 public:
-	virtual Bool PaletteLine(Int32 iLine, const Uint8 *pIndex8, const Uint32 *pPalette32, Uint32 uPaletteSerial, Uint32 uIntensity)
+	virtual Bool PaletteLine(Int32 iLine, const Uint8 *pIndex8, const Uint32 *pPalette32, Uint32 uPaletteSerial, Uint32 uIntensity);
+
+	// color math lines go to the Media Engine
+	virtual Bool MathLine(Uint32 *pOut, const Uint8 *pMain8, const Uint8 *pSub8, const Uint32 *pFull, const Uint32 *pHalf,
+		const SNMaskT *pColorMask, Uint32 uFixed32, Bool bAddSub, Uint32 uIntensity, Uint32 uPaletteSerial)
 	{
-		if ((Uint32)iLine >= PSPVIDEO_TEX_H) return FALSE;
-		if (_nPalettes == 0 || uPaletteSerial != _uPaletteSerial || uIntensity != _uPaletteIntensity)
-		{
-			// the palette or the brightness changed since the last 8-bit line: keep a copy of the
-			// palette at this brightness
-			if (_nPalettes >= MAX_PALETTES) return FALSE;
-			Uint32 *pCopy = _Palettes[_nPalettes];
-			if (uIntensity >= 15)
-			{
-				memcpy(pCopy, pPalette32, 256 * sizeof(Uint32));
-			} else
-			{
-				for (Int32 i = 0; i < 256; i++) pCopy[i] = SNPPUBrightness32(pPalette32[i], uIntensity);
-			}
-			_nPalettes++;
-			_uPaletteSerial = uPaletteSerial;
-			_uPaletteIntensity = uIntensity;
-		}
-		memcpy(&_Texture8[iLine * PSPVIDEO_TEX_W], pIndex8, 256);
-		_LinePalette[iLine] = (Uint8)_nPalettes;
-		_bAny8 = TRUE;
-		return TRUE;
+		return PspMeBlendLine(pOut, pMain8, pSub8, pFull, pHalf, pColorMask, uFixed32, bAddSub, uIntensity, uPaletteSerial);
 	}
 };
 
 static CPaletteLineSink _PaletteLineSink;
 static Bool _bGpuPalette;
 
+Bool CPaletteLineSink::PaletteLine(Int32 iLine, const Uint8 *pIndex8, const Uint32 *pPalette32, Uint32 uPaletteSerial, Uint32 uIntensity)
+{
+	if (!_bGpuPalette || (Uint32)iLine >= PSPVIDEO_TEX_H) return FALSE;
+	if (_nPalettes == 0 || uPaletteSerial != _uPaletteSerial || uIntensity != _uPaletteIntensity)
+	{
+		// the palette or the brightness changed since the last 8-bit line: keep a copy of the
+		// palette at this brightness
+		if (_nPalettes >= MAX_PALETTES) return FALSE;
+		Uint32 *pCopy = _Palettes[_nPalettes];
+		if (uIntensity >= 15)
+		{
+			memcpy(pCopy, pPalette32, 256 * sizeof(Uint32));
+		} else
+		{
+			for (Int32 i = 0; i < 256; i++) pCopy[i] = SNPPUBrightness32(pPalette32[i], uIntensity);
+		}
+		_nPalettes++;
+		_uPaletteSerial = uPaletteSerial;
+		_uPaletteIntensity = uIntensity;
+	}
+	memcpy(&_Texture8[iLine * PSPVIDEO_TEX_W], pIndex8, 256);
+	_LinePalette[iLine] = (Uint8)_nPalettes;
+	_bAny8 = TRUE;
+	return TRUE;
+}
+
 void PspVideoSetGpuPalette(Bool bEnable)
 {
 	_bGpuPalette = bEnable;
-	SNPPUBlendC::SetPaletteLineSink(bEnable ? &_PaletteLineSink : NULL);
+	SNPPUBlendC::SetPaletteLineSink(&_PaletteLineSink);
 }
 
 Bool PspVideoGetGpuPalette()
@@ -89,6 +99,7 @@ Bool PspVideoGetGpuPalette()
 
 void PspVideoBeginFrame()
 {
+	PspMeBlendFinish();
 	if (_bAny8) memset(_LinePalette, 0, sizeof(_LinePalette));
 	_nPalettes = 0;
 	_bAny8 = FALSE;
@@ -241,6 +252,7 @@ static void _WritebackFrame(Int32 iLines)
 
 const Uint32 *PspVideoReadFrame(Int32 iLines)
 {
+	PspMeBlendFinish();
 	_WritebackFrame(iLines);
 	sceGuStart(GU_DIRECT, _GuList);
 	_Compose(iLines);
@@ -254,6 +266,7 @@ void PspVideoDrawFrame(Int32 iLines, PspScaleE eScale, Bool bFilter, Bool bDim)
 {
 	Int32 iX, iY, iW, iH, iSlice;
 
+	PspMeBlendFinish();
 	_WritebackFrame(iLines);
 	_GetRect(eScale, iLines, &iX, &iY, &iW, &iH);
 

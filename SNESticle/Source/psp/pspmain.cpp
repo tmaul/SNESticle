@@ -15,6 +15,8 @@
 // is run as fast as possible (no audio, no frame limit), and the results are
 // printed and written to BENCH_RESULT.TXT. --hash prints a hash of every frame
 // in the same form as the desktop snheadless runner, so the two can be compared.
+// --cpumix, --cpupalette and --cpumath do that work on the main CPU instead of
+// the Media Engine or the GPU.
 //
 
 #include <stdio.h>
@@ -1045,7 +1047,7 @@ static void _RunBenchmark(const std::string &ListFile)
 		std::vector<BenchInputT> Inputs;
 		std::vector<int> Shots;
 		std::string Error;
-		Bool bHash = FALSE, bDraw = TRUE, bCpuMix = FALSE, bCpuPalette = FALSE;
+		Bool bHash = FALSE, bDraw = TRUE, bCpuMix = FALSE, bCpuPalette = FALSE, bCpuMath = FALSE;
 		int nFrames = 600;
 		char *p = Line;
 
@@ -1066,6 +1068,7 @@ static void _RunBenchmark(const std::string &ListFile)
 			else if (Args[i] == "--nodraw") bDraw = FALSE;
 			else if (Args[i] == "--cpumix") bCpuMix = TRUE;
 			else if (Args[i] == "--cpupalette") bCpuPalette = TRUE;
+			else if (Args[i] == "--cpumath") bCpuMath = TRUE;
 			else if (Args[i] == "--shot" && i + 1 < Args.size()) Shots.push_back(atoi(Args[++i].c_str()));
 			else if (Args[i] == "--input" && i + 1 < Args.size())
 			{
@@ -1097,7 +1100,9 @@ static void _RunBenchmark(const std::string &ListFile)
 		CBenchMixBuffer BenchAudio;
 		Bool bOnMe = PspMeAudioSetUseMe(_Settings.bMeAudio && !bCpuMix);
 		PspVideoSetGpuPalette(_Settings.bGpuPalette && !bCpuPalette);
-		snprintf(Text, sizeof(Text), "mixer: %s, palette: %s\n", bOnMe ? "media engine" : "main cpu", PspVideoGetGpuPalette() ? "gpu" : "cpu");
+		PspMeBlendSetEnabled(!bCpuMath);
+		snprintf(Text, sizeof(Text), "mixer: %s, palette: %s, color math: %s\n", bOnMe ? "media engine" : "main cpu",
+			PspVideoGetGpuPalette() ? "gpu" : "cpu", PspMeBlendUsingMe() ? "media engine" : "main cpu");
 		_BenchOut(pOut, Text);
 		Uint64 uStart = _TimeUs();
 

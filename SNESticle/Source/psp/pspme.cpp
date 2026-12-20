@@ -22,6 +22,7 @@
 #include "mixbuffer.h"
 #include "snes.h"
 #include "snstate.h"
+#include "snppublend_c.h"
 #include "pspme.h"
 
 #if PSP_HAVE_MECORE
@@ -34,6 +35,8 @@
 #define ME_ALIVE			0x4D454F4B
 #define ME_TIMEOUT_US		200000
 #define ME_RESET_BITS		0x14		// the Media Engine's bits in HW_SYS_RESET_ENABLE (libmecore's SC_HW_RESET)
+#define ME_MAXBLEND			256			// color math lines handed over and not yet done (a power of 2)
+#define ME_MAXBLENDPAL		32			// palettes the color math lines of one frame use
 
 enum
 {
@@ -103,8 +106,36 @@ struct MeMixerT
 
 static MeMixerT		_Me;
 
+// a color math line (written by the main CPU)
+struct MeBlendJobT
+{
+	Uint8			Main8[256];
+	Uint8			Sub8[256];
+	SNMaskT			Mask[3];
+	Uint32			*pOut;
+	Uint32			uFixed32;
+	Uint32			bAddSub;
+	Uint32			uIntensity;
+	Int32			iPalette;
+	Uint32			bNewPalette;		// the first line of the frame with this palette
+} ME_ALIGN;
+
+// a palette at full and half intensity (written by the main CPU)
+struct MeBlendPaletteT
+{
+	Uint32			Full[256];
+	Uint32			Half[256];
+} ME_ALIGN;
+
+static MeBlendJobT		_BlendJobs[ME_MAXBLEND];
+static MeBlendPaletteT	_BlendPalettes[ME_MAXBLENDPAL];
+static Int32			_nBlendPalettes;		// palettes copied this frame
+static Uint32			_uBlendSerial;			// the palette serial of the last copy
+static Bool				_bBlendEnabled = TRUE;
+
 // handshake: [0] jobs submitted, [1] jobs done, [2] ME_ALIVE once the Media Engine runs,
-// [3] set when the PSP resumes from sleep (by the system event handler)
+// [3] set when the PSP resumes from sleep (by the system event handler), [4] color math lines
+// submitted, [5] color math lines done
 #if PSP_HAVE_MECORE
 meLibSetSharedUncached32(16);
 #else
@@ -114,6 +145,8 @@ static volatile Uint32 meLibSharedMemory[16];
 #define _uDone		(meLibSharedMemory[1])
 #define _uAlive		(meLibSharedMemory[2])
 #define _uWoke		(meLibSharedMemory[3])
+#define _uBlendSubmitted	(meLibSharedMemory[4])
+#define _uBlendDone			(meLibSharedMemory[5])
 
 static SnesSystem	*_pSnes;
 static Int32		_iLog;				// log the main DSP is writing into
@@ -174,6 +207,15 @@ static void _RunJob()
 	if (_Job.uCmd & MECMD_SAVE) _Me.Mixer.SaveState(&_Result.State);
 }
 
+// runs one color math line (on the Media Engine, or on the main CPU)
+static void _RunBlendJob(const MeBlendJobT *pJob)
+{
+	const MeBlendPaletteT *pPalette = &_BlendPalettes[pJob->iPalette];
+
+	SNPPUBlendMathLine(pJob->pOut, pJob->Main8, pJob->Sub8, pPalette->Full, pPalette->Half, pJob->Mask, pJob->uFixed32, pJob->bAddSub);
+	if (pJob->uIntensity < 15) SNPPUApplyBrightness(pJob->pOut, 256, pJob->uIntensity);
+}
+
 #if PSP_HAVE_MECORE
 
 //
@@ -183,10 +225,25 @@ static void _RunJob()
 static __attribute__((noinline)) void _MeLoop()
 {
 	Uint32 uLast = _uSubmitted;
+	Uint32 uBlendDone = _uBlendDone;
 
 	_uAlive = ME_ALIVE;
 	while (1)
 	{
+		// color math lines first: the main CPU waits for them before it shows the frame
+		if (_uBlendSubmitted != uBlendDone)
+		{
+			MeBlendJobT *pJob = &_BlendJobs[uBlendDone & (ME_MAXBLEND - 1)];
+
+			meLibDcacheInvalidateRange((u32)pJob, sizeof(*pJob));
+			if (pJob->bNewPalette) meLibDcacheInvalidateRange((u32)&_BlendPalettes[pJob->iPalette], sizeof(MeBlendPaletteT));
+			_RunBlendJob(pJob);
+			meLibDcacheWritebackInvalidateRange((u32)pJob->pOut, 256 * sizeof(Uint32));
+			uBlendDone++;
+			_uBlendDone = uBlendDone;
+			continue;
+		}
+
 		Uint32 uJob = _uSubmitted;
 		if (uJob != uLast)
 		{
@@ -262,6 +319,7 @@ static Bool _MeBoot()
 
 	_uAlive = 0;
 	_uDone = _uSubmitted;
+	_uBlendDone = _uBlendSubmitted;
 	sceKernelDcacheWritebackInvalidateAll();
 	if (kcall(_MeResetKernel, 0) < 0) return FALSE;
 
@@ -300,6 +358,20 @@ static void _TakeBackFromMe()
 	sceKernelDcacheInvalidateRange(&_Result, sizeof(_Result));
 }
 
+// runs the color math lines the Media Engine has not done (it is held in reset, or lost)
+static void _FinishBlendOnCpu()
+{
+	Uint32 uDone = _uBlendDone;
+	Uint32 uSubmitted = _uBlendSubmitted;
+
+	while (uDone != uSubmitted)
+	{
+		_RunBlendJob(&_BlendJobs[uDone & (ME_MAXBLEND - 1)]);
+		uDone++;
+	}
+	_uBlendDone = uDone;
+}
+
 // the mixer's state was lost: start again from the main DSP's registers, with the voices silent
 static void _ResyncSilent()
 {
@@ -316,12 +388,24 @@ static void _RestartAfterWake()
 {
 	_uWoke = 0;
 	_bMeStarted = FALSE;
+	_FinishBlendOnCpu();
 	if (!_bUseMe) return;
 
 	_bPending = FALSE;
 	_TakeBackFromMe();
 	_bMeStarted = _MeBoot();
 	_bUseMe = _bMeStarted;
+	_ResyncSilent();
+}
+
+// the Media Engine stopped answering: mix and do the color math on the main CPU from now on
+static void _LoseMe()
+{
+	_MeHalt();
+	_bPending = FALSE;
+	_bUseMe = FALSE;
+	_TakeBackFromMe();
+	_FinishBlendOnCpu();
 	_ResyncSilent();
 }
 
@@ -340,12 +424,8 @@ static Bool _WaitMe()
 		}
 		if (sceKernelGetSystemTimeLow() - uStart > ME_TIMEOUT_US)
 		{
-			// lost (it should take about a millisecond): mix on the main CPU from now on
-			_MeHalt();
-			_bPending = FALSE;
-			_bUseMe = FALSE;
-			_TakeBackFromMe();
-			_ResyncSilent();
+			// lost (it should take about a millisecond)
+			_LoseMe();
 			return FALSE;
 		}
 	}
@@ -433,6 +513,7 @@ void PspMeAudioInit(SnesSystem *pSnes, Bool bUseMe)
 
 void PspMeAudioShutdown()
 {
+	PspMeBlendFinish();
 	_WaitMe();
 	_MeHalt();
 	_pSnes->GetSpcDsp()->SetWriteLog(NULL, 0);
@@ -443,6 +524,7 @@ Bool PspMeAudioSetUseMe(Bool bUseMe)
 	if (_uWoke) _RestartAfterWake();
 	if (bUseMe == _bUseMe) return _bUseMe;
 
+	PspMeBlendFinish();
 	_WaitMe();
 	if (bUseMe)
 	{
@@ -532,4 +614,85 @@ void PspMeAudioPatchState(SnesStateT *pState)
 	_Result.nSamples = nKeepSamples;
 	memcpy(_Result.Left, KeepLeft, nKeepSamples * sizeof(Int16));
 	memcpy(_Result.Right, KeepRight, nKeepSamples * sizeof(Int16));
+}
+
+//
+// color math lines
+//
+
+void PspMeBlendSetEnabled(Bool bEnable)
+{
+	PspMeBlendFinish();
+	_bBlendEnabled = bEnable;
+}
+
+Bool PspMeBlendUsingMe()
+{
+	return _bBlendEnabled && _bUseMe;
+}
+
+Bool PspMeBlendLine(Uint32 *pOut, const Uint8 *pMain8, const Uint8 *pSub8, const Uint32 *pFull, const Uint32 *pHalf,
+	const SNMaskT *pColorMask, Uint32 uFixed32, Bool bAddSub, Uint32 uIntensity, Uint32 uPaletteSerial)
+{
+	Uint32 uSubmitted = _uBlendSubmitted;
+	Bool bNewPalette = FALSE;
+
+	if (!_bBlendEnabled || !_bUseMe || _uWoke) return FALSE;
+	if (uSubmitted - _uBlendDone >= ME_MAXBLEND) return FALSE;		// every slot is in use
+
+	if (_nBlendPalettes == 0 || uPaletteSerial != _uBlendSerial)
+	{
+		// the palette changed since the last line: hand over a copy of it
+		if (_nBlendPalettes >= ME_MAXBLENDPAL) return FALSE;
+		MeBlendPaletteT *pPalette = &_BlendPalettes[_nBlendPalettes];
+		memcpy(pPalette->Full, pFull, sizeof(pPalette->Full));
+		memcpy(pPalette->Half, pHalf, sizeof(pPalette->Half));
+		sceKernelDcacheWritebackRange(pPalette, sizeof(*pPalette));
+		_nBlendPalettes++;
+		_uBlendSerial = uPaletteSerial;
+		bNewPalette = TRUE;
+	}
+
+	MeBlendJobT *pJob = &_BlendJobs[uSubmitted & (ME_MAXBLEND - 1)];
+	memcpy(pJob->Main8, pMain8, sizeof(pJob->Main8));
+	memcpy(pJob->Sub8, pSub8, sizeof(pJob->Sub8));
+	memcpy(pJob->Mask, pColorMask, sizeof(pJob->Mask));
+	pJob->pOut        = pOut;
+	pJob->uFixed32    = uFixed32;
+	pJob->bAddSub     = bAddSub;
+	pJob->uIntensity  = uIntensity;
+	pJob->iPalette    = _nBlendPalettes - 1;
+	pJob->bNewPalette = bNewPalette;
+	sceKernelDcacheWritebackRange(pJob, sizeof(*pJob));
+	asm volatile("sync" ::: "memory");
+	_uBlendSubmitted = uSubmitted + 1;
+	return TRUE;
+}
+
+void PspMeBlendFinish()
+{
+	Uint32 uLastDone = _uBlendDone;
+	Uint32 uStart = sceKernelGetSystemTimeLow();
+
+	while (_uBlendDone != _uBlendSubmitted)
+	{
+		Uint32 uDone = _uBlendDone;
+		if (_uWoke)
+		{
+			// slept: the lines are done on the main CPU
+			_RestartAfterWake();
+			break;
+		}
+		if (uDone != uLastDone)
+		{
+			uLastDone = uDone;
+			uStart = sceKernelGetSystemTimeLow();
+		} else
+		if (sceKernelGetSystemTimeLow() - uStart > ME_TIMEOUT_US)
+		{
+			_LoseMe();
+			break;
+		}
+	}
+	_nBlendPalettes = 0;
 }
