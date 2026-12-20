@@ -154,10 +154,33 @@ static _INLINE Uint32 _SwarSubSat(Uint32 a, Uint32 b)
 	return r & ~((bo << 1) - (bo >> 7));								// clamp underflowed channels to 0
 }
 
+#if defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
+#include <emmintrin.h>
+#define SNPPUBLEND_SSE2 1
+#elif defined(__ARM_NEON) || defined(__ARM_NEON__)
+#include <arm_neon.h>
+#define SNPPUBLEND_NEON 1
+#endif
+
 static void _ColorAdd(Uint32 * __restrict pDest, const Uint32 * __restrict pMain, const Uint32 * __restrict pSub, Uint32 nPixels)
 {
-	Uint32 i;
-	for (i = 0; i < nPixels; i++)
+	Uint32 i = 0;
+#if defined(SNPPUBLEND_SSE2)
+	for (; i + 4 <= nPixels; i += 4)
+	{
+		__m128i a = _mm_loadu_si128((const __m128i *)(pMain + i));
+		__m128i b = _mm_loadu_si128((const __m128i *)(pSub + i));
+		_mm_storeu_si128((__m128i *)(pDest + i), _mm_adds_epu8(a, b));
+	}
+#elif defined(SNPPUBLEND_NEON)
+	for (; i + 4 <= nPixels; i += 4)
+	{
+		uint8x16_t a = vld1q_u8((const uint8_t *)(pMain + i));
+		uint8x16_t b = vld1q_u8((const uint8_t *)(pSub + i));
+		vst1q_u8((uint8_t *)(pDest + i), vqaddq_u8(a, b));
+	}
+#endif
+	for (; i < nPixels; i++)
 	{
 		pDest[i] = _SwarAddSat(pMain[i], pSub[i]);
 	}
@@ -165,8 +188,23 @@ static void _ColorAdd(Uint32 * __restrict pDest, const Uint32 * __restrict pMain
 
 static void _ColorSub(Uint32 * __restrict pDest, const Uint32 * __restrict pMain, const Uint32 * __restrict pSub, Uint32 nPixels)
 {
-	Uint32 i;
-	for (i = 0; i < nPixels; i++)
+	Uint32 i = 0;
+#if defined(SNPPUBLEND_SSE2)
+	for (; i + 4 <= nPixels; i += 4)
+	{
+		__m128i a = _mm_loadu_si128((const __m128i *)(pMain + i));
+		__m128i b = _mm_loadu_si128((const __m128i *)(pSub + i));
+		_mm_storeu_si128((__m128i *)(pDest + i), _mm_subs_epu8(a, b));
+	}
+#elif defined(SNPPUBLEND_NEON)
+	for (; i + 4 <= nPixels; i += 4)
+	{
+		uint8x16_t a = vld1q_u8((const uint8_t *)(pMain + i));
+		uint8x16_t b = vld1q_u8((const uint8_t *)(pSub + i));
+		vst1q_u8((uint8_t *)(pDest + i), vqsubq_u8(a, b));
+	}
+#endif
+	for (; i < nPixels; i++)
 	{
 		pDest[i] = _SwarSubSat(pMain[i], pSub[i]);
 	}
