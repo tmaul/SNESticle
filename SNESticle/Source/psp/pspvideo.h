@@ -32,6 +32,18 @@ void	PspVideoShutdown();
 // texture the emulator renders into (256x256, RGBA8, 64-byte aligned)
 Uint32	*PspVideoGetTexture();
 
+// GPU palette lookup: lines that are a plain palette lookup are kept as 8-bit pixels plus the
+// palette, and the GPU converts them, instead of the CPU writing 32-bit pixels.
+void	PspVideoSetGpuPalette(Bool bEnable);
+Bool	PspVideoGetGpuPalette();
+
+// call before the emulator renders a frame that will be drawn
+void	PspVideoBeginFrame();
+
+// builds the finished frame in VRAM with the GPU, waits for it, and returns it for reading
+// (256 pixels per line, RGBA8; uncached)
+const Uint32 *PspVideoReadFrame(Int32 iLines);
+
 // draws the emulator frame (iLines visible lines) into the back buffer;
 // bDim darkens it (used as the menu background)
 void	PspVideoDrawFrame(Int32 iLines, PspScaleE eScale, Bool bFilter, Bool bDim);

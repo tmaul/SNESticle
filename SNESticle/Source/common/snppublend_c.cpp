@@ -218,6 +218,19 @@ static Bool _MaskIsZero(const SNMaskT *pMask)
 	return (pMask->uMask64[0] | pMask->uMask64[1] | pMask->uMask64[2] | pMask->uMask64[3]) == 0;
 }
 
+// TRUE if every byte is zero
+static Bool _BytesAreZero(const Uint8 *pData, Int32 nBytes)
+{
+	Uint32 uOr = 0;
+	Int32 i = 0;
+	if ((((size_t)pData) & 3) == 0)
+	{
+		for (; i + 4 <= nBytes; i += 4) uOr |= *(const Uint32 *)(pData + i);
+	}
+	for (; i < nBytes; i++) uOr |= pData[i];
+	return uOr == 0;
+}
+
 static void _ClearLine32(Uint32 *pPixels, Int32 nPixels, Uint32 uColor, Uint32 uBGMask)
 {
 	while (nPixels > 0)
@@ -230,6 +243,9 @@ static void _ClearLine32(Uint32 *pPixels, Int32 nPixels, Uint32 uColor, Uint32 u
 
 }
 
+
+ISNPPUPaletteLineSink	*SNPPUBlendC::m_pLineSink;
+Uint32					SNPPUBlendC::m_uPaletteSerial;
 
 void SNPPUBlendC::Begin(CRenderSurface *pTarget)
 {
@@ -252,6 +268,7 @@ void SNPPUBlendC::UpdatePalette(SNPPUBlendInfoT *pInfo, Uint16 *pCGRam, Uint32 u
         PaletteT *pPal = pInfo->Pal;
 
 		uIntensity = 0xF;
+		m_uPaletteSerial++;
 
 		pPixelFormat = m_pTarget->GetFormat();
 		for (iEntry=0; iEntry < 256; iEntry++)
@@ -275,6 +292,7 @@ void SNPPUBlendC::UpdatePaletteEntry(SNPPUBlendInfoT *pInfo, Uint32 uAddr, Uint3
 		PaletteT *pPal = pInfo->Pal;
 
 		uIntensity = 0xF;
+		m_uPaletteSerial++;
 
 		pPixelFormat = m_pTarget->GetFormat();
 		// set palette entry
@@ -309,13 +327,49 @@ void SNPPUBlendC::Exec(SNPPUBlendInfoT *pInfo, Int32 iLine, Uint32 uFixedColor16
 		return;
 	}
 
-	if (_MaskIsZero(&pColorMask[1]))
+	// Is the sub screen empty (backdrop only) with no pixel halved? Then each sub pixel is the fixed
+	// color where color math applies and black elsewhere, so it need not be looked up. Games often
+	// leave color math on with an empty sub screen and a black fixed color: that is no color math.
+	Bool bMath = !_MaskIsZero(&pColorMask[1]);
+	Bool bSubFixed = bMath && _MaskIsZero(&pColorMask[2]) && _BytesAreZero(pInfo->uSub8, 256);
+
+	if (!bMath || (bSubFixed && uFixedColor16 == 0))
 	{
-		// no color math on this line: the sub screen is entirely masked (black) and no pixel is halved,
-		// so the output is simply the main screen
+		if (m_pLineSink && _MaskIsZero(&pColorMask[2]) &&
+			(pColorMask[0].uMask64[0] & pColorMask[0].uMask64[1] & pColorMask[0].uMask64[2] & pColorMask[0].uMask64[3]) == ~(Uint64)0 &&
+			m_pLineSink->PaletteLine(iLine - m_pTarget->GetLineOffset(), pInfo->uMain8, pInfo->Pal[2].Color32, m_uPaletteSerial))
+		{
+			return;
+		}
+
+		// no color math on this line: the sub screen is entirely masked (black) or black, and no pixel
+		// is halved, so the output is simply the main screen
 		PROF_ENTER("Color8to32");
 		_Color8to32(pOut, pInfo->uMain8, pInfo->Pal[0].Color32, 256, &pColorMask[0], &pColorMask[2]);
 		PROF_LEAVE("Color8to32");
+	}
+	else
+	if (bSubFixed)
+	{
+		// sub screen = fixed color where color math applies
+		Uint32 uFixed32 = _ConvertColor16to32(uFixedColor16, m_pTarget->GetFormat(), uIntensity, 3);
+		const Uint8 *pMask8 = pColorMask[1].uMask8;
+		Int32 i;
+
+		PROF_ENTER("Color8to32");
+		_Color8to32(pInfo->uMain32, pInfo->uMain8, pInfo->Pal[0].Color32, 256, &pColorMask[0], &pColorMask[2]);
+		PROF_LEAVE("Color8to32");
+		for (i = 0; i < 256; i++)
+		{
+			pInfo->uSub32[i] = ((pMask8[i >> 3] >> (i & 7)) & 1) ? uFixed32 : 0;
+		}
+		if (bAddSub)
+		{
+			_ColorSub(pOut, pInfo->uMain32, pInfo->uSub32, 256);
+		} else
+		{
+			_ColorAdd(pOut, pInfo->uMain32, pInfo->uSub32, 256);
+		}
 	}
 	else
 	{

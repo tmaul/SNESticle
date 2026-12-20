@@ -92,11 +92,12 @@ struct SettingsT
 	int		iSlot;
 	char	LastDir[256];
 	int		bMeAudio;		// sound mixing on the Media Engine
+	int		bGpuPalette;	// palette lookup of plain lines on the GPU
 };
 
 static SettingsT _Settings =
 {
-	PSPSCALE_FIT, 1, -1, 333, 1, 0, 0, 1, 0, "", 1
+	PSPSCALE_FIT, 1, -1, 333, 1, 0, 0, 1, 0, "", 1, 1
 };
 
 static std::string _AppDir;			// folder of EBOOT.PBP, with a trailing slash
@@ -190,6 +191,7 @@ static void _LoadSettings()
 		else if (!strcmp(Line, "analog"))    _Settings.bAnalog = atoi(pValue);
 		else if (!strcmp(Line, "slot"))      _Settings.iSlot = atoi(pValue);
 		else if (!strcmp(Line, "meaudio"))   _Settings.bMeAudio = atoi(pValue);
+		else if (!strcmp(Line, "gpupalette")) _Settings.bGpuPalette = atoi(pValue);
 		else if (!strcmp(Line, "lastdir"))
 		{
 			strncpy(_Settings.LastDir, pValue, sizeof(_Settings.LastDir) - 1);
@@ -207,9 +209,9 @@ static void _SaveSettings()
 {
 	FILE *pFile = fopen((_AppDir + "SETTINGS.TXT").c_str(), "w");
 	if (!pFile) return;
-	fprintf(pFile, "scale=%d\nfilter=%d\nframeskip=%d\ncpu=%d\nsound=%d\nshowfps=%d\nvsync=%d\nanalog=%d\nslot=%d\nmeaudio=%d\nlastdir=%s\n",
+	fprintf(pFile, "scale=%d\nfilter=%d\nframeskip=%d\ncpu=%d\nsound=%d\nshowfps=%d\nvsync=%d\nanalog=%d\nslot=%d\nmeaudio=%d\ngpupalette=%d\nlastdir=%s\n",
 		_Settings.iScale, _Settings.bFilter, _Settings.iFrameSkip, _Settings.iCpuMhz, _Settings.bSound,
-		_Settings.bShowFps, _Settings.bVsync, _Settings.bAnalog, _Settings.iSlot, _Settings.bMeAudio, _Settings.LastDir);
+		_Settings.bShowFps, _Settings.bVsync, _Settings.bAnalog, _Settings.iSlot, _Settings.bMeAudio, _Settings.bGpuPalette, _Settings.LastDir);
 	fclose(pFile);
 }
 
@@ -642,6 +644,7 @@ enum MenuItemE
 	MENU_VSYNC,
 	MENU_ANALOG,
 	MENU_MEAUDIO,
+	MENU_GPUPALETTE,
 	MENU_RESET,
 	MENU_LOADROM,
 	MENU_EXIT,
@@ -741,6 +744,10 @@ static Bool _RunMenu()
 				_Settings.bMeAudio = !_Settings.bMeAudio;
 				PspMeAudioSetUseMe(_Settings.bMeAudio);
 				break;
+			case MENU_GPUPALETTE:
+				_Settings.bGpuPalette = !_Settings.bGpuPalette;
+				PspVideoSetGpuPalette(_Settings.bGpuPalette);
+				break;
 			case MENU_RESET:
 				if (iDelta == 2)
 				{
@@ -790,7 +797,7 @@ static Bool _RunMenu()
 
 		for (int i = 0; i < MENU_NUM; i++)
 		{
-			Int32 iY = 42 + i * 12 + (i >= MENU_SCALE ? 6 : 0) + (i >= MENU_RESET ? 6 : 0);
+			Int32 iY = 42 + i * 10 + (i >= MENU_SCALE ? 4 : 0) + (i >= MENU_RESET ? 4 : 0);
 			Uint32 uColor = (i == _iSel) ? COLOR_HILITE : COLOR_TEXT;
 			switch (i)
 			{
@@ -813,6 +820,7 @@ static Bool _RunMenu()
 				snprintf(Line, sizeof(Line), "Sound mixing      %s", PspMeAudioUsingMe() ? "Media Engine" :
 					(_Settings.bMeAudio ? "main CPU (ME unavailable)" : "main CPU"));
 				break;
+			case MENU_GPUPALETTE: snprintf(Line, sizeof(Line), "Palette lookup    %s", _Settings.bGpuPalette ? "GPU" : "CPU"); break;
 			case MENU_RESET:     snprintf(Line, sizeof(Line), "Reset game"); break;
 			case MENU_LOADROM:   snprintf(Line, sizeof(Line), "Load another ROM"); break;
 			case MENU_EXIT:      snprintf(Line, sizeof(Line), "Exit to the PSP menu"); break;
@@ -897,6 +905,7 @@ static void _RunGame()
 		}
 
 		// the game sees the deterministic envelope-only mixer; the full mixer is an output stage
+		if (bDraw) PspVideoBeginFrame();
 		_Snes.ExecuteFrame(&Input, bDraw ? &_Surface : NULL, NULL, Emu::System::MODE_ACCURATEDETERMINISTIC);
 		PspMeAudioFrame(&_MixBuffer, _MixBuffer.m_nFrameSamples);
 		uFrame++;
@@ -1036,7 +1045,7 @@ static void _RunBenchmark(const std::string &ListFile)
 		std::vector<BenchInputT> Inputs;
 		std::vector<int> Shots;
 		std::string Error;
-		Bool bHash = FALSE, bDraw = TRUE, bCpuMix = FALSE;
+		Bool bHash = FALSE, bDraw = TRUE, bCpuMix = FALSE, bCpuPalette = FALSE;
 		int nFrames = 600;
 		char *p = Line;
 
@@ -1056,6 +1065,7 @@ static void _RunBenchmark(const std::string &ListFile)
 			if (Args[i] == "--hash") bHash = TRUE;
 			else if (Args[i] == "--nodraw") bDraw = FALSE;
 			else if (Args[i] == "--cpumix") bCpuMix = TRUE;
+			else if (Args[i] == "--cpupalette") bCpuPalette = TRUE;
 			else if (Args[i] == "--shot" && i + 1 < Args.size()) Shots.push_back(atoi(Args[++i].c_str()));
 			else if (Args[i] == "--input" && i + 1 < Args.size())
 			{
@@ -1086,7 +1096,8 @@ static void _RunBenchmark(const std::string &ListFile)
 		Uint32 uSampleFrac = 0;
 		CBenchMixBuffer BenchAudio;
 		Bool bOnMe = PspMeAudioSetUseMe(_Settings.bMeAudio && !bCpuMix);
-		snprintf(Text, sizeof(Text), "mixer: %s\n", bOnMe ? "media engine" : "main cpu");
+		PspVideoSetGpuPalette(_Settings.bGpuPalette && !bCpuPalette);
+		snprintf(Text, sizeof(Text), "mixer: %s, palette: %s\n", bOnMe ? "media engine" : "main cpu", PspVideoGetGpuPalette() ? "gpu" : "cpu");
 		_BenchOut(pOut, Text);
 		Uint64 uStart = _TimeUs();
 
@@ -1104,31 +1115,40 @@ static void _RunBenchmark(const std::string &ListFile)
 			_MixBuffer.m_nFrameSamples = uSampleFrac / uFrameRate;
 			uSampleFrac %= uFrameRate;
 
+			if (bDraw) PspVideoBeginFrame();
 			_Snes.ExecuteFrame(&Input, bDraw ? &_Surface : NULL, NULL, Emu::System::MODE_ACCURATEDETERMINISTIC);
 			PspMeAudioFrame(&BenchAudio, _MixBuffer.m_nFrameSamples);
 
+			// the finished frame as the GPU builds it (with GPU palette lookup, the emulator's own
+			// surface lacks the 8-bit lines)
+			const Uint8 *pFrame = NULL;
+			Bool bShot = FALSE;
+			for (size_t e = 0; e < Shots.size(); e++) if (Shots[e] == iFrame) bShot = TRUE;
+			if (bDraw && (bHash || bShot)) pFrame = (const Uint8 *)PspVideoReadFrame(SCREEN_LINES);
+
 			if (bDraw && bHash)
 			{
-				// same hash as snheadless, which renders B,G,R,A; this surface is R,G,B,A
+				// same hash as snheadless, which renders B,G,R,A; this frame is R,G,B,A. The emulator
+				// always outputs alpha 0, and the frame buffer's alpha byte is the GPU's stencil, so
+				// 0 is hashed for it.
 				Uint64 uHash = 1469598103934665603ULL;
 				for (int y = 0; y < SCREEN_LINES; y++)
 				{
-					const Uint8 *pLine = _Surface.GetLinePtr(y);
+					const Uint8 *pLine = pFrame + y * PSPVIDEO_TEX_W * 4;
 					for (int x = 0; x < 256; x++, pLine += 4)
 					{
 						uHash = (uHash ^ pLine[2]) * 1099511628211ULL;
 						uHash = (uHash ^ pLine[1]) * 1099511628211ULL;
 						uHash = (uHash ^ pLine[0]) * 1099511628211ULL;
-						uHash = (uHash ^ pLine[3]) * 1099511628211ULL;
+						uHash = (uHash ^ 0) * 1099511628211ULL;
 					}
 				}
 				snprintf(Text, sizeof(Text), "frame %d %016llx\n", iFrame, (unsigned long long)uHash);
 				_BenchOut(pOut, Text);
 			}
 
-			for (size_t e = 0; e < Shots.size(); e++)
+			if (bDraw && bShot)
 			{
-				if (bDraw && Shots[e] == iFrame)
 				{
 					// screenshot as a binary PPM next to EBOOT.PBP
 					char Name[64];
@@ -1139,7 +1159,7 @@ static void _RunBenchmark(const std::string &ListFile)
 						fprintf(pShot, "P6 256 %d 255\n", SCREEN_LINES);
 						for (int y = 0; y < SCREEN_LINES; y++)
 						{
-							const Uint8 *pLine = _Surface.GetLinePtr(y);
+							const Uint8 *pLine = pFrame + y * PSPVIDEO_TEX_W * 4;
 							for (int x = 0; x < 256; x++) fwrite(pLine + x * 4, 1, 3, pShot);
 						}
 						fclose(pShot);
@@ -1192,6 +1212,7 @@ int main(int argc, char **argv)
 	PspVideoInit();
 	_InitCore();
 	PspMeAudioInit(&_Snes, _Settings.bMeAudio);
+	PspVideoSetGpuPalette(_Settings.bGpuPalette);
 
 	if (_FileExists(_AppDir + "BENCH.TXT"))
 	{

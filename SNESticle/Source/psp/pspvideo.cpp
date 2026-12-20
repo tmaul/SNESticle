@@ -9,6 +9,10 @@
 #include <pspge.h>
 #include <pspgu.h>
 #include "pspvideo.h"
+#include "snmask.h"
+#include "rendersurface.h"
+#include "snppurender.h"
+#include "snppublend_c.h"
 
 // frame buffers in VRAM (relative addresses), 512 pixels per line, 32 bits per pixel
 #define FRAME_STRIDE	512
@@ -20,6 +24,65 @@ extern "C" unsigned char msx[];
 static unsigned int _ALIGN(16) _GuList[64 * 1024];
 static Uint32 _ALIGN(64) _Texture[PSPVIDEO_TEX_W * PSPVIDEO_TEX_H];
 static Uint32 _uDrawOffset;		// VRAM offset of the back buffer
+
+// the finished frame, built by the GPU when some lines are 8-bit: after the two frame buffers
+#define COMPOSE_OFFSET	(2 * FRAME_BYTES)
+#define COMPOSE_STRIDE	PSPVIDEO_TEX_W
+
+//
+// GPU palette lookup
+//
+
+#define MAX_PALETTES	64			// palettes kept per frame; lines beyond that use the CPU
+
+static Uint8 _ALIGN(64) _Texture8[PSPVIDEO_TEX_W * PSPVIDEO_TEX_H];		// 8-bit lines
+static Uint32 _ALIGN(64) _Palettes[MAX_PALETTES][256];
+static Uint8 _LinePalette[PSPVIDEO_TEX_H];		// 0: 32-bit line from the CPU, n: 8-bit line with palette n-1
+static Int32 _nPalettes;
+static Uint32 _uPaletteSerial;
+static Bool _bAny8;					// some line of the frame is 8-bit
+
+class CPaletteLineSink : public ISNPPUPaletteLineSink
+{
+public:
+	virtual Bool PaletteLine(Int32 iLine, const Uint8 *pIndex8, const Uint32 *pPalette32, Uint32 uPaletteSerial)
+	{
+		if ((Uint32)iLine >= PSPVIDEO_TEX_H) return FALSE;
+		if (_nPalettes == 0 || uPaletteSerial != _uPaletteSerial)
+		{
+			// the palette changed since the last 8-bit line: keep a copy of it
+			if (_nPalettes >= MAX_PALETTES) return FALSE;
+			memcpy(_Palettes[_nPalettes], pPalette32, 256 * sizeof(Uint32));
+			_nPalettes++;
+			_uPaletteSerial = uPaletteSerial;
+		}
+		memcpy(&_Texture8[iLine * PSPVIDEO_TEX_W], pIndex8, 256);
+		_LinePalette[iLine] = (Uint8)_nPalettes;
+		_bAny8 = TRUE;
+		return TRUE;
+	}
+};
+
+static CPaletteLineSink _PaletteLineSink;
+static Bool _bGpuPalette;
+
+void PspVideoSetGpuPalette(Bool bEnable)
+{
+	_bGpuPalette = bEnable;
+	SNPPUBlendC::SetPaletteLineSink(bEnable ? &_PaletteLineSink : NULL);
+}
+
+Bool PspVideoGetGpuPalette()
+{
+	return _bGpuPalette;
+}
+
+void PspVideoBeginFrame()
+{
+	if (_bAny8) memset(_LinePalette, 0, sizeof(_LinePalette));
+	_nPalettes = 0;
+	_bAny8 = FALSE;
+}
 
 struct TexVertexT
 {
@@ -92,23 +155,114 @@ static void _GetRect(PspScaleE eScale, Int32 iLines, Int32 *piX, Int32 *piY, Int
 	*piH = iH;
 }
 
+// draws texture lines [iFirst, iEnd) 1:1 into the current draw buffer, in 64 texel wide strips
+static void _DrawLines1to1(Int32 iFirst, Int32 iEnd)
+{
+	for (Int32 iSlice = 0; iSlice < 256; iSlice += 64)
+	{
+		TexVertexT *pV = (TexVertexT *)sceGuGetMemory(2 * sizeof(TexVertexT));
+		pV[0].u = iSlice;
+		pV[0].v = iFirst;
+		pV[0].x = iSlice;
+		pV[0].y = iFirst;
+		pV[0].z = 0;
+		pV[1].u = iSlice + 64;
+		pV[1].v = iEnd;
+		pV[1].x = iSlice + 64;
+		pV[1].y = iEnd;
+		pV[1].z = 0;
+		sceGuDrawArray(GU_SPRITES, GU_TEXTURE_16BIT | GU_VERTEX_16BIT | GU_TRANSFORM_2D, 2, 0, pV);
+	}
+}
+
+// adds to the open display list: builds the frame in VRAM from the CPU's 32-bit lines and the
+// 8-bit lines, which the GPU looks up in their palettes (exact copies: nearest sampling, 1:1,
+// no blending)
+static void _Compose(Int32 iLines)
+{
+	Int32 iLine, iEnd;
+
+	sceGuDrawBufferList(GU_PSM_8888, (void *)COMPOSE_OFFSET, COMPOSE_STRIDE);
+	sceGuScissor(0, 0, PSPVIDEO_TEX_W, PSPVIDEO_TEX_H);
+	sceGuEnable(GU_TEXTURE_2D);
+	sceGuTexFunc(GU_TFX_REPLACE, GU_TCC_RGBA);
+	sceGuTexFilter(GU_NEAREST, GU_NEAREST);
+	sceGuTexWrap(GU_CLAMP, GU_CLAMP);
+
+	// 32-bit lines
+	sceGuTexMode(GU_PSM_8888, 0, 0, 0);
+	sceGuTexImage(0, PSPVIDEO_TEX_W, PSPVIDEO_TEX_H, PSPVIDEO_TEX_W, _Texture);
+	sceGuTexFlush();
+	for (iLine = 0; iLine < iLines; iLine = iEnd)
+	{
+		for (iEnd = iLine + 1; iEnd < iLines && (_LinePalette[iEnd] == 0) == (_LinePalette[iLine] == 0); iEnd++) {}
+		if (_LinePalette[iLine] == 0) _DrawLines1to1(iLine, iEnd);
+	}
+
+	// 8-bit lines, in runs that share a palette
+	sceGuClutMode(GU_PSM_8888, 0, 0xFF, 0);
+	sceGuTexMode(GU_PSM_T8, 0, 0, 0);
+	sceGuTexImage(0, PSPVIDEO_TEX_W, PSPVIDEO_TEX_H, PSPVIDEO_TEX_W, _Texture8);
+	for (iLine = 0; iLine < iLines; iLine = iEnd)
+	{
+		Uint8 uPalette = _LinePalette[iLine];
+		for (iEnd = iLine + 1; iEnd < iLines && _LinePalette[iEnd] == uPalette; iEnd++) {}
+		if (uPalette != 0)
+		{
+			sceGuClutLoad(256 / 8, _Palettes[uPalette - 1]);
+			sceGuTexFlush();
+			_DrawLines1to1(iLine, iEnd);
+		}
+	}
+
+	sceGuScissor(0, 0, PSPVIDEO_SCREEN_W, PSPVIDEO_SCREEN_H);
+}
+
+// the emulator wrote the textures and palettes through the data cache
+static void _WritebackFrame(Int32 iLines)
+{
+	sceKernelDcacheWritebackRange(_Texture, PSPVIDEO_TEX_W * iLines * 4);
+	if (_bAny8)
+	{
+		sceKernelDcacheWritebackRange(_Texture8, PSPVIDEO_TEX_W * iLines);
+		sceKernelDcacheWritebackRange(_Palettes, _nPalettes * sizeof(_Palettes[0]));
+	}
+}
+
+const Uint32 *PspVideoReadFrame(Int32 iLines)
+{
+	_WritebackFrame(iLines);
+	sceGuStart(GU_DIRECT, _GuList);
+	_Compose(iLines);
+	sceGuDisable(GU_TEXTURE_2D);
+	sceGuFinish();
+	sceGuSync(GU_SYNC_FINISH, GU_SYNC_WHAT_DONE);
+	return (const Uint32 *)(0x44000000 + COMPOSE_OFFSET);
+}
+
 void PspVideoDrawFrame(Int32 iLines, PspScaleE eScale, Bool bFilter, Bool bDim)
 {
 	Int32 iX, iY, iW, iH, iSlice;
 
-	// the emulator wrote the texture through the data cache
-	sceKernelDcacheWritebackRange(_Texture, PSPVIDEO_TEX_W * iLines * 4);
-
+	_WritebackFrame(iLines);
 	_GetRect(eScale, iLines, &iX, &iY, &iW, &iH);
 
 	sceGuStart(GU_DIRECT, _GuList);
+	if (_bAny8) _Compose(iLines);
+
 	sceGuDrawBufferList(GU_PSM_8888, (void *)_uDrawOffset, FRAME_STRIDE);
 	sceGuClearColor(0xFF000000);
 	sceGuClear(GU_COLOR_BUFFER_BIT);
 
 	sceGuEnable(GU_TEXTURE_2D);
 	sceGuTexMode(GU_PSM_8888, 0, 0, 0);
-	sceGuTexImage(0, PSPVIDEO_TEX_W, PSPVIDEO_TEX_H, PSPVIDEO_TEX_W, _Texture);
+	if (_bAny8)
+	{
+		sceGuTexImage(0, PSPVIDEO_TEX_W, PSPVIDEO_TEX_H, COMPOSE_STRIDE, (Uint8 *)sceGeEdramGetAddr() + COMPOSE_OFFSET);
+	} else
+	{
+		sceGuTexImage(0, PSPVIDEO_TEX_W, PSPVIDEO_TEX_H, PSPVIDEO_TEX_W, _Texture);
+	}
 	if (bDim)
 	{
 		sceGuTexFunc(GU_TFX_MODULATE, GU_TCC_RGB);

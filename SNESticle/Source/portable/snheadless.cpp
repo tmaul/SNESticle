@@ -6,7 +6,9 @@
 // every frame, save screenshots (PPM) and save the audio (WAV).
 //
 //   snheadless <rom> [frames] [options]
-//     --hash                 print a hash of every frame
+//     --hash                 print a hash of every frame, and of all the audio at the end
+//     --detmode              emulate in the deterministic mode (the game sees the envelope-only
+//                            mixer), as the PSP build does
 //     --shot N[,N...]        save frame N as <prefix>_N.ppm
 //     --out <prefix>         output prefix for screenshots and audio (default "out")
 //     --wav                  save the audio as <prefix>.wav
@@ -179,7 +181,7 @@ int main(int argc, char **argv)
 
 	if (argc < 2)
 	{
-		fprintf(stderr, "usage: snheadless <rom> [frames] [--hash] [--shot N,N..] [--out prefix] [--wav] [--input A-B:BUTTONS] [--nodraw]\n");
+		fprintf(stderr, "usage: snheadless <rom> [frames] [--hash] [--shot N,N..] [--out prefix] [--wav] [--input A-B:BUTTONS] [--nodraw] [--detmode]\n");
 		return 1;
 	}
 	pRomFile = argv[1];
