@@ -79,15 +79,79 @@
 #define SNCPU_SUBCYCLESSLOW(_nCycles)		pCpu->Cycles-=(_nCycles)*SNCPU_CYCLE_SLOW;
 #define SNCPU_SUBMEMCYCLES(_Addr, _nBytes)	pCpu->Cycles -= pCpu->Bank[(_Addr) >> SNCPU_BANK_SHIFT].uBankCycle * (_nBytes);
 
-#define SNCPU_FETCH8(_Reg)  _Reg=_SNCPUFetch8(pCpu, rPC);  rPC++;  
-#define SNCPU_FETCH16(_Reg) _Reg=_SNCPUFetch16(pCpu, rPC); rPC+=2; 
+//
+// Memory accesses take an inline fast path when the 8K page is directly mapped
+// (and, for 16-bit accesses, both bytes are in the same page); everything else
+// goes through the out-of-line helpers. The cycle cost is always charged before
+// a trap handler runs, since handlers such as the H/V counter read the time.
+//
+
+#define SNCPU_FETCH8(_Reg)  \
+	{ \
+		const SNCpuBankT *_pB = &pCpu->Bank[rPC >> SNCPU_BANK_SHIFT]; \
+		pCpu->Cycles -= _pB->uBankCycle; \
+		_Reg = _pB->pMem ? _pB->pMem[rPC] : _pB->pReadTrapFunc(pCpu, rPC); \
+		rPC++; \
+	}
+#define SNCPU_FETCH16(_Reg) \
+	{ \
+		const SNCpuBankT *_pB = &pCpu->Bank[rPC >> SNCPU_BANK_SHIFT]; \
+		if (_pB->pMem && (rPC & SNCPU_BANK_MASK) != SNCPU_BANK_MASK) \
+		{ \
+			pCpu->Cycles -= _pB->uBankCycle * 2; \
+			_Reg = _pB->pMem[rPC] | (_pB->pMem[rPC + 1] << 8); \
+		} else \
+		{ \
+			_Reg = _SNCPUFetch16(pCpu, rPC); \
+		} \
+		rPC += 2; \
+	}
 #define SNCPU_FETCH24(_Reg) _Reg=_SNCPUFetch24(pCpu, rPC); rPC+=3; 
 
-#define SNCPU_WRITE8(_Addr, _Data)  _SNCPUWrite8(pCpu, _Addr, _Data);  
-#define SNCPU_WRITE16(_Addr, _Data) _SNCPUWrite16(pCpu, _Addr, _Data); 
+#define SNCPU_WRITE8(_Addr, _Data)  \
+	{ \
+		Uint32 _uA = (_Addr); \
+		const SNCpuBankT *_pB = &pCpu->Bank[_uA >> SNCPU_BANK_SHIFT]; \
+		pCpu->Cycles -= _pB->uBankCycle; \
+		if (_pB->bRAM) _pB->pMem[_uA] = (Uint8)(_Data); \
+		else _pB->pWriteTrapFunc(pCpu, _uA, (Uint8)(_Data)); \
+	}
+#define SNCPU_WRITE16(_Addr, _Data) \
+	{ \
+		Uint32 _uA = (_Addr); \
+		Uint32 _uD = (_Data); \
+		const SNCpuBankT *_pB = &pCpu->Bank[_uA >> SNCPU_BANK_SHIFT]; \
+		if (_pB->bRAM && (_uA & SNCPU_BANK_MASK) != SNCPU_BANK_MASK) \
+		{ \
+			pCpu->Cycles -= _pB->uBankCycle * 2; \
+			_pB->pMem[_uA]     = (Uint8)_uD; \
+			_pB->pMem[_uA + 1] = (Uint8)(_uD >> 8); \
+		} else \
+		{ \
+			_SNCPUWrite16(pCpu, _uA, (Uint16)_uD); \
+		} \
+	}
 
-#define SNCPU_READ8(_Addr, _x)  _x = _SNCPURead8(pCpu, _Addr);  
-#define SNCPU_READ16(_Addr, _x) _x = _SNCPURead16(pCpu, _Addr); 
+#define SNCPU_READ8(_Addr, _x)  \
+	{ \
+		Uint32 _uA = (_Addr); \
+		const SNCpuBankT *_pB = &pCpu->Bank[_uA >> SNCPU_BANK_SHIFT]; \
+		pCpu->Cycles -= _pB->uBankCycle; \
+		_x = _pB->pMem ? _pB->pMem[_uA] : _pB->pReadTrapFunc(pCpu, _uA); \
+	}
+#define SNCPU_READ16(_Addr, _x) \
+	{ \
+		Uint32 _uA = (_Addr); \
+		const SNCpuBankT *_pB = &pCpu->Bank[_uA >> SNCPU_BANK_SHIFT]; \
+		if (_pB->pMem && (_uA & SNCPU_BANK_MASK) != SNCPU_BANK_MASK) \
+		{ \
+			pCpu->Cycles -= _pB->uBankCycle * 2; \
+			_x = _pB->pMem[_uA] | (_pB->pMem[_uA + 1] << 8); \
+		} else \
+		{ \
+			_x = _SNCPURead16(pCpu, _uA); \
+		} \
+	}
 #define SNCPU_READ24(_Addr, _x) _x = _SNCPURead24(pCpu, _Addr); 
 
 #define SNCPU_PUSH8(_Data)	_SNCPUPush8(pCpu, _Data);  

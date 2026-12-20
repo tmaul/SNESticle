@@ -64,7 +64,18 @@ static void _Color8to32(Uint32 *pDest32, Uint8 *pSrc8, Uint32 *pPal32, Int32 nPi
 	{
 		const Uint32 * __restrict pFull = pPal32 + 0x200;
 		Int32 i;
-		for (i = 0; i < nPixels; i++)
+		for (i = 0; i + 4 <= nPixels; i += 4)
+		{
+			Uint32 c0 = pFull[pSrc8[i + 0]];
+			Uint32 c1 = pFull[pSrc8[i + 1]];
+			Uint32 c2 = pFull[pSrc8[i + 2]];
+			Uint32 c3 = pFull[pSrc8[i + 3]];
+			pDest32[i + 0] = c0;
+			pDest32[i + 1] = c1;
+			pDest32[i + 2] = c2;
+			pDest32[i + 3] = c3;
+		}
+		for (; i < nPixels; i++)
 		{
 			pDest32[i] = pFull[pSrc8[i]];
 		}
@@ -123,55 +134,41 @@ static void _Color8to32(Uint32 *pDest32, Uint8 *pSrc8, Uint32 *pPal32, Int32 nPi
 }
 
 
+// Saturating per-channel add/subtract of 32-bit pixels, four 8-bit channels at a
+// time in plain integer arithmetic (SWAR), so that it is fast on any cpu.
+#define SWAR_H 0x80808080u
+#define SWAR_L 0x7F7F7F7Fu
+
+static _INLINE Uint32 _SwarAddSat(Uint32 a, Uint32 b)
+{
+	Uint32 s  = (a & SWAR_L) + (b & SWAR_L);			// add the low 7 bits of every channel
+	Uint32 ov = ((a & b) | ((a | b) & s)) & SWAR_H;	// carry out of bit 7 of every channel
+	Uint32 r  = s ^ ((a ^ b) & SWAR_H);				// wrapped sum
+	return r | ((ov << 1) - (ov >> 7));				// saturate overflowed channels to 0xFF
+}
+
+static _INLINE Uint32 _SwarSubSat(Uint32 a, Uint32 b)
+{
+	Uint32 r  = ((a | SWAR_H) - (b & SWAR_L)) ^ ((a ^ ~b) & SWAR_H);	// wrapped difference
+	Uint32 bo = ((~a & b) | (~(a ^ b) & r)) & SWAR_H;				// borrow out of bit 7
+	return r & ~((bo << 1) - (bo >> 7));								// clamp underflowed channels to 0
+}
+
 static void _ColorAdd(Uint32 * __restrict pDest, const Uint32 * __restrict pMain, const Uint32 * __restrict pSub, Uint32 nPixels)
 {
-	Uint8 * __restrict pDest8;
-	const Uint8 * __restrict pMain8;
-	const Uint8 * __restrict pSub8;
-
-	pDest8 = (Uint8 *)pDest;
-	pMain8 = (const Uint8 *)pMain;
-	pSub8  = (const Uint8 *)pSub;
-	nPixels*=4;
-
-	while (nPixels > 0)
+	Uint32 i;
+	for (i = 0; i < nPixels; i++)
 	{
-		Uint32 x;
-
-		x = pMain8[0] + pSub8[0];
-		if (x>0xFF) x=0xFF;
-		pDest8[0] = x;
-
-		pMain8++;
-		pSub8++;
-		pDest8++;
-		nPixels--;
+		pDest[i] = _SwarAddSat(pMain[i], pSub[i]);
 	}
 }
 
 static void _ColorSub(Uint32 * __restrict pDest, const Uint32 * __restrict pMain, const Uint32 * __restrict pSub, Uint32 nPixels)
 {
-	Uint8 * __restrict pDest8;
-	const Uint8 * __restrict pMain8;
-	const Uint8 * __restrict pSub8;
-
-	pDest8 = (Uint8 *)pDest;
-	pMain8 = (const Uint8 *)pMain;
-	pSub8  = (const Uint8 *)pSub;
-	nPixels*=4;
-
-	while (nPixels > 0)
+	Uint32 i;
+	for (i = 0; i < nPixels; i++)
 	{
-		Int32 x;
-
-		x = pMain8[0] - pSub8[0];
-		if (x<0x0) x=0;
-		pDest8[0] = x;
-
-		pMain8++;
-		pSub8++;
-		pDest8++;
-		nPixels--;
+		pDest[i] = _SwarSubSat(pMain[i], pSub[i]);
 	}
 }
 
