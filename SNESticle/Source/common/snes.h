@@ -20,12 +20,16 @@ extern "C" {
 #include "snppurender.h"
 #include "sndebug.h"
 
+// DSP-1 coprocessor support (Super Mario Kart, Pilotwings, ...)
+#ifndef SNES_DSP1
+#define SNES_DSP1 1
+#endif
+
 #include "sndsp1.h"
 
 #define SNES_RAMSIZE  0x20000
 #define SNES_SRAMSIZE (256 * 1024)
 
-//#define SNES_DSP1 (CODE_PLATFORM==CODE_WIN32)
 
 class SnesSystem : public Emu::System
 {
@@ -75,6 +79,7 @@ private:
 
 
 	SNDSP1		m_DSP1;
+	Uint32		m_uDspStatusMask;	// address bit that selects the status register
 #endif
 
 	SnesRom		*m_pRom;

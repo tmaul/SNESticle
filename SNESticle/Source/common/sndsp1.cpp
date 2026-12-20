@@ -1,553 +1,95 @@
-#ifdef SNES_DSP1
+
+//
+// DSP-1 math coprocessor, high level emulation.
+//
+// Written from the documented behaviour of the chip's command set. This is
+// an original implementation (no code from other emulators) so it can be
+// distributed under this project's MIT license.
+//
 
 #include <string.h>
+#include <math.h>
 #include "types.h"
-#include "console.h"
-#include "sndsp1.h"
+#include "snes.h"
 
+#if SNES_DSP1
 
-#include "dsp1emu.c"
+#ifndef SNDSP1_TRACE
+#define SNDSP1_TRACE 0
+#endif
 
+#if SNDSP1_TRACE
+#include <stdio.h>
+Uint32 SNDSP1_CmdCount[256];
+#endif
 
-
+#define DSP1_PI 3.14159265358979323846
 
 //
+// fixed point helpers
 //
-//
 
-
-
-Uint32 blah;
-
-static Uint32 _SNDSP1Execute(Uint8 uCmd, const Uint16 *pInputs, Uint32 nInputs, Int16 *pOutputs, Uint32 nOutputs)
+static inline Int16 _Sat16(Int32 v)
 {
-	Uint32 uOutCount = 0;
-	Uint8 *pOutputs8 = (Uint8 *)pOutputs;
-
-	switch (uCmd)
-	{
-	case 0x1f:
-		//uOutCount=2048;
-		break;
-	case 0x00:	// Multiple
-		Op00Multiplicand = (Int16) pInputs[0];
-		Op00Multiplier = (Int16) pInputs[1];
-
-		DSPOp00 ();
-
-		uOutCount = 2;
-		pOutputs8 [0] = Op00Result&0xFF;
-		pOutputs8 [1] = (Op00Result>>8)&0xFF;
-		break;
-
-	case 0x20:	// Multiple
-		Op20Multiplicand = (Int16) pInputs[0];
-		Op20Multiplier = (Int16) pInputs[1];
-
-		DSPOp20 ();
-
-		uOutCount = 2;
-		pOutputs8 [0] = Op20Result&0xFF;
-		pOutputs8 [1] = (Op20Result>>8)&0xFF;
-		break;
-
-	case 0x30:
-	case 0x10:	// Inverse
-		Op10Coefficient = (Int16) pInputs[0];
-		Op10Exponent = (Int16) pInputs[1];
-
-		DSPOp10 ();
-
-		uOutCount = 4;
-		pOutputs8 [0] = (Uint8) (((Int16) Op10CoefficientR)&0xFF);
-		pOutputs8 [1] = (Uint8) ((((Int16) Op10CoefficientR)>>8)&0xFF);
-		pOutputs8 [2] = (Uint8) (((Int16) Op10ExponentR)&0xff);
-		pOutputs8 [3] = (Uint8) ((((Int16) Op10ExponentR)>>8)&0xff);
-		break;
-
-	case 0x24:
-	case 0x04:	// Sin and Cos of angle
-		Op04Angle = (Int16) pInputs[0];
-		Op04Radius = (Uint16) pInputs[1];
-
-		DSPOp04 ();
-
-		uOutCount = 4;
-		pOutputs8 [0] = (Uint8) (Op04Sin&0xFF);
-		pOutputs8 [1] = (Uint8) ((Op04Sin>>8)&0xFF);
-		pOutputs8 [2] = (Uint8) (Op04Cos&0xFF);
-		pOutputs8 [3] = (Uint8) ((Op04Cos>>8)&0xFF);
-		break;
-
-	case 0x08:	// Radius
-		Op08X = (Int16) pInputs[0];
-		Op08Y = (Int16) pInputs[1];
-		Op08Z = (Int16) pInputs[2];
-
-		DSPOp08 ();
-
-		uOutCount = 4;
-		pOutputs8 [0] = (Uint8) (((Int16) Op08Ll)&0xFF); 
-		pOutputs8 [1] = (Uint8) ((((Int16) Op08Ll)>>8)&0xFF); 
-		pOutputs8 [2] = (Uint8) (((Int16) Op08Lh)&0xFF);
-		pOutputs8 [3] = (Uint8) ((((Int16) Op08Lh)>>8)&0xFF);
-		break;
-
-	case 0x18:	// Range
-
-		Op18X = (Int16) pInputs[0];
-		Op18Y = (Int16) pInputs[1];
-		Op18Z = (Int16) pInputs[2];
-		Op18R = (Int16) pInputs[3];
-
-		DSPOp18 ();
-
-		uOutCount = 2;
-		pOutputs8 [0] = (Uint8) (Op18D&0xFF);
-		pOutputs8 [1] = (Uint8) ((Op18D>>8)&0xFF);
-		break;
-
-	case 0x38:	// Range
-
-		Op38X = (Int16) pInputs[0];
-		Op38Y = (Int16) pInputs[1];
-		Op38Z = (Int16) pInputs[2];
-		Op38R = (Int16) pInputs[3];
-
-		DSPOp38 ();
-
-		uOutCount = 2;
-		pOutputs8 [0] = (Uint8) (Op38D&0xFF);
-		pOutputs8 [1] = (Uint8) ((Op38D>>8)&0xFF);
-		break;
-
-	case 0x28:	// Distance (vector length)
-		Op28X = (Int16) pInputs[0];
-		Op28Y = (Int16) pInputs[1];
-		Op28Z = (Int16) pInputs[2];
-
-		DSPOp28 ();
-
-		uOutCount = 2;
-		pOutputs8 [0] = (Uint8) (Op28R&0xFF);
-		pOutputs8 [1] = (Uint8) ((Op28R>>8)&0xFF);
-		break;
-
-	case 0x2c:
-	case 0x0c:	// Rotate (2D rotate)
-		Op0CA = (Int16) pInputs[0];
-		Op0CX1 = (Int16) pInputs[1];
-		Op0CY1 = (Int16) pInputs[2];
-
-		DSPOp0C ();
-
-		uOutCount = 4;
-		pOutputs8 [0] = (Uint8) (Op0CX2&0xFF);
-		pOutputs8 [1] = (Uint8) ((Op0CX2>>8)&0xFF);
-		pOutputs8 [2] = (Uint8) (Op0CY2&0xFF);
-		pOutputs8 [3] = (Uint8) ((Op0CY2>>8)&0xFF);
-		break;
-
-	case 0x3c:
-	case 0x1c:	// Polar (3D rotate)
-		Op1CZ = pInputs[0];
-		//MK: reversed X and Y on neviksti and John's advice.
-		Op1CY = pInputs[1];
-		Op1CX = pInputs[2];
-		Op1CXBR = pInputs[3];
-		Op1CYBR = pInputs[4];
-		Op1CZBR = pInputs[5];
-
-		DSPOp1C ();
-
-		uOutCount = 6;
-		pOutputs8 [0] = (Uint8) (Op1CXAR&0xFF);
-		pOutputs8 [1] = (Uint8) ((Op1CXAR>>8)&0xFF);
-		pOutputs8 [2] = (Uint8) (Op1CYAR&0xFF);
-		pOutputs8 [3] = (Uint8) ((Op1CYAR>>8)&0xFF);
-		pOutputs8 [4] = (Uint8) (Op1CZAR&0xFF);
-		pOutputs8 [5] = (Uint8) ((Op1CZAR>>8)&0xFF);
-		break;
-
-	case 0x32:
-	case 0x22:
-	case 0x12:
-	case 0x02:	// Parameter (Projection)
-		Op02FX = (short)pInputs[0];
-		Op02FY = (short)pInputs[1];
-		Op02FZ = (short)pInputs[2];
-		Op02LFE = (short)pInputs[3];
-		Op02LES = (short)pInputs[4];
-		Op02AAS = (unsigned short)pInputs[5];
-		Op02AZS = (unsigned short)pInputs[6];
-
-		DSPOp02 ();
-
-		uOutCount = 8;
-		pOutputs8 [0] = (Uint8) (Op02VOF&0xFF);
-		pOutputs8 [1] = (Uint8) ((Op02VOF>>8)&0xFF);
-		pOutputs8 [2] = (Uint8) (Op02VVA&0xFF);
-		pOutputs8 [3] = (Uint8) ((Op02VVA>>8)&0xFF);
-		pOutputs8 [4] = (Uint8) (Op02CX&0xFF);
-		pOutputs8 [5] = (Uint8) ((Op02CX>>8)&0xFF);
-		pOutputs8 [6] = (Uint8) (Op02CY&0xFF);
-		pOutputs8 [7] = (Uint8) ((Op02CY>>8)&0xFF);
-		break;
-
-	case 0x3a:  //1a Mirror
-	case 0x2a:  //1a Mirror
-	case 0x1a:	// Raster mode 7 matrix data
-	case 0x0a:
-		Op0AVS = (short)pInputs[0];
-
-		DSPOp0A ();
-
-		uOutCount = 8;
-		pOutputs8 [0] = (Uint8) (Op0AA&0xFF);
-		pOutputs8 [2] = (Uint8) (Op0AB&0xFF);
-		pOutputs8 [4] = (Uint8) (Op0AC&0xFF);
-		pOutputs8 [6] = (Uint8) (Op0AD&0xFF);
-		pOutputs8 [1] = (Uint8) ((Op0AA>>8)&0xFF);
-		pOutputs8 [3] = (Uint8) ((Op0AB>>8)&0xFF);
-		pOutputs8 [5] = (Uint8) ((Op0AC>>8)&0xFF);
-		pOutputs8 [7] = (Uint8) ((Op0AD>>8)&0xFF);
-//		DSP1.in_index=0; hmm
-		break;
-
-	case 0x16:
-	case 0x26:
-	case 0x36:
-	case 0x06:	// Project object
-		Op06X = (Int16) pInputs[0];
-		Op06Y = (Int16) pInputs[1];
-		Op06Z = (Int16) pInputs[2];
-
-		DSPOp06 ();
-
-		uOutCount = 6;
-		pOutputs8 [0] = (Uint8) (Op06H&0xff);
-		pOutputs8 [1] = (Uint8) ((Op06H>>8)&0xFF);
-		pOutputs8 [2] = (Uint8) (Op06V&0xFF);
-		pOutputs8 [3] = (Uint8) ((Op06V>>8)&0xFF);
-		pOutputs8 [4] = (Uint8) (Op06S&0xFF);
-		pOutputs8 [5] = (Uint8) ((Op06S>>8)&0xFF);
-		break;
-
-	case 0x1e:
-	case 0x2e:
-	case 0x3e:
-	case 0x0e:	// Target
-		Op0EH = (Int16) pInputs[0];
-		Op0EV = (Int16) pInputs[1];
-
-		DSPOp0E ();
-
-		uOutCount = 4;
-		pOutputs8 [0] = (Uint8) (Op0EX&0xFF);
-		pOutputs8 [1] = (Uint8) ((Op0EX>>8)&0xFF);
-		pOutputs8 [2] = (Uint8) (Op0EY&0xFF);
-		pOutputs8 [3] = (Uint8) ((Op0EY>>8)&0xFF);
-		break;
-
-		// Extra commands used by Pilot Wings
-	case 0x05:
-	case 0x35:
-	case 0x31:
-	case 0x01: // Set attitude matrix A
-		Op01m = (Int16) pInputs[0];
-		Op01Zr = (Int16) pInputs[1];
-		Op01Yr = (Int16) pInputs[2];
-		Op01Xr = (Int16) pInputs[3];
-
-		DSPOp01 ();
-		break;
-
-	case 0x15:	
-	case 0x11:	// Set attitude matrix B
-		Op11m = (Int16) pInputs[0];
-		Op11Zr = (Int16) pInputs[1];
-		Op11Yr = (Int16) pInputs[2];
-		Op11Xr = (Int16) pInputs[3];
-
-		DSPOp11 ();
-		break;
-
-	case 0x25:
-	case 0x21:	// Set attitude matrix C
-		Op21m = (Int16) pInputs[0];
-		Op21Zr = (Int16) pInputs[1];
-		Op21Yr = (Int16) pInputs[2];
-		Op21Xr = (Int16) pInputs[3];
-
-		DSPOp21 ();
-		break;
-
-	case 0x09:
-	case 0x39:
-	case 0x3d:
-	case 0x0d:	// Objective matrix A
-		Op0DX = (Int16) pInputs[0];
-		Op0DY = (Int16) pInputs[1];
-		Op0DZ = (Int16) pInputs[2];
-
-		DSPOp0D ();
-
-		uOutCount = 6;
-		pOutputs8 [0] = (Uint8) (Op0DF&0xFF);
-		pOutputs8 [1] = (Uint8) ((Op0DF>>8)&0xFF);
-		pOutputs8 [2] = (Uint8) (Op0DL&0xFF);
-		pOutputs8 [3] = (Uint8) ((Op0DL>>8)&0xFF);
-		pOutputs8 [4] = (Uint8) (Op0DU&0xFF);
-		pOutputs8 [5] = (Uint8) ((Op0DU>>8)&0xFF);
-		break;
-
-	case 0x19:
-	case 0x1d:	// Objective matrix B
-		Op1DX = (Int16) pInputs[0];
-		Op1DY = (Int16) pInputs[1];
-		Op1DZ = (Int16) pInputs[2];
-
-		DSPOp1D ();
-
-		uOutCount = 6;
-		pOutputs8 [0] = (Uint8) (Op1DF&0xFF);
-		pOutputs8 [1] = (Uint8) ((Op1DF>>8)&0xFF);
-		pOutputs8 [2] = (Uint8) (Op1DL&0xFF);
-		pOutputs8 [3] = (Uint8) ((Op1DL>>8)&0xFF);
-		pOutputs8 [4] = (Uint8) (Op1DU&0xFF);
-		pOutputs8 [5] = (Uint8) ((Op1DU>>8)&0xFF);
-		break;
-
-	case 0x29:
-	case 0x2d:	// Objective matrix C
-		Op2DX = (Int16) pInputs[0];
-		Op2DY = (Int16) pInputs[1];
-		Op2DZ = (Int16) pInputs[2];
-
-		DSPOp2D ();
-
-		uOutCount = 6;
-		pOutputs8 [0] = (Uint8) (Op2DF&0xFF);
-		pOutputs8 [1] = (Uint8) ((Op2DF>>8)&0xFF);
-		pOutputs8 [2] = (Uint8) (Op2DL&0xFF);
-		pOutputs8 [3] = (Uint8) ((Op2DL>>8)&0xFF);
-		pOutputs8 [4] = (Uint8) (Op2DU&0xFF);
-		pOutputs8 [5] = (Uint8) ((Op2DU>>8)&0xFF);
-		break;
-
-	case 0x33:
-	case 0x03:	// Subjective matrix A
-		Op03F = (Int16) pInputs[0];
-		Op03L = (Int16) pInputs[1];
-		Op03U = (Int16) pInputs[2];
-
-		DSPOp03 ();
-
-		uOutCount = 6;
-		pOutputs8 [0] = (Uint8) (Op03X&0xFF);
-		pOutputs8 [1] = (Uint8) ((Op03X>>8)&0xFF);
-		pOutputs8 [2] = (Uint8) (Op03Y&0xFF);
-		pOutputs8 [3] = (Uint8) ((Op03Y>>8)&0xFF);
-		pOutputs8 [4] = (Uint8) (Op03Z&0xFF);
-		pOutputs8 [5] = (Uint8) ((Op03Z>>8)&0xFF);
-		break;
-
-	case 0x13:	// Subjective matrix B
-		Op13F = (Int16) pInputs[0];
-		Op13L = (Int16) pInputs[1];
-		Op13U = (Int16) pInputs[2];
-
-		DSPOp13 ();
-
-		uOutCount = 6;
-		pOutputs8 [0] = (Uint8) (Op13X&0xFF);
-		pOutputs8 [1] = (Uint8) ((Op13X>>8)&0xFF);
-		pOutputs8 [2] = (Uint8) (Op13Y&0xFF);
-		pOutputs8 [3] = (Uint8) ((Op13Y>>8)&0xFF);
-		pOutputs8 [4] = (Uint8) (Op13Z&0xFF);
-		pOutputs8 [5] = (Uint8) ((Op13Z>>8)&0xFF);
-		break;
-
-	case 0x23:	// Subjective matrix C
-		Op23F = (Int16) pInputs[0];
-		Op23L = (Int16) pInputs[1];
-		Op23U = (Int16) pInputs[2];
-
-		DSPOp23 ();
-
-		uOutCount = 6;
-		pOutputs8 [0] = (Uint8) (Op23X&0xFF);
-		pOutputs8 [1] = (Uint8) ((Op23X>>8)&0xFF);
-		pOutputs8 [2] = (Uint8) (Op23Y&0xFF);
-		pOutputs8 [3] = (Uint8) ((Op23Y>>8)&0xFF);
-		pOutputs8 [4] = (Uint8) (Op23Z&0xFF);
-		pOutputs8 [5] = (Uint8) ((Op23Z>>8)&0xFF);
-		break;
-
-	case 0x3b:
-	case 0x0b:
-		Op0BX = (Int16) pInputs[0];
-		Op0BY = (Int16) pInputs[1];
-		Op0BZ = (Int16) pInputs[2];
-
-		DSPOp0B ();
-
-		uOutCount = 2;
-		pOutputs8 [0] = (Uint8) (Op0BS&0xFF);
-		pOutputs8 [1] = (Uint8) ((Op0BS>>8)&0xFF);
-		break;
-
-	case 0x1b:
-		Op1BX = (Int16) pInputs[0];
-		Op1BY = (Int16) pInputs[1];
-		Op1BZ = (Int16) pInputs[2];
-
-		DSPOp1B ();
-
-		uOutCount = 2;
-		pOutputs8 [0] = (Uint8) (Op1BS&0xFF);
-		pOutputs8 [1] = (Uint8) ((Op1BS>>8)&0xFF);
-		break;
-
-	case 0x2b:
-		Op2BX = (Int16) pInputs[0];
-		Op2BY = (Int16) pInputs[1];
-		Op2BZ = (Int16) pInputs[2];
-
-		DSPOp0B ();
-
-		uOutCount = 2;
-		pOutputs8 [0] = (Uint8) (Op2BS&0xFF);
-		pOutputs8 [1] = (Uint8) ((Op2BS>>8)&0xFF);
-		break;
-
-	case 0x34:
-	case 0x14:	
-		Op14Zr = (Int16) pInputs[0];
-		Op14Xr = (Int16) pInputs[1];
-		Op14Yr = (Int16) pInputs[2];
-		Op14U = (Int16) pInputs[3];
-		Op14F = (Int16) pInputs[4];
-		Op14L = (Int16) pInputs[5];
-
-		DSPOp14 ();
-
-		uOutCount = 6;
-		pOutputs8 [0] = (Uint8) (Op14Zrr&0xFF);
-		pOutputs8 [1] = (Uint8) ((Op14Zrr>>8)&0xFF);
-		pOutputs8 [2] = (Uint8) (Op14Xrr&0xFF);
-		pOutputs8 [3] = (Uint8) ((Op14Xrr>>8)&0xFF);
-		pOutputs8 [4] = (Uint8) (Op14Yrr&0xFF);
-		pOutputs8 [5] = (Uint8) ((Op14Yrr>>8)&0xFF);
-		break;
-
-
-	case 0x27:
-	case 0x2F:
-		Op2FUnknown = (Int16) pInputs[0];
-
-		DSPOp2F ();
-
-		uOutCount = 2;
-		pOutputs8 [0] = (Uint8)(Op2FSize&0xFF);
-		pOutputs8 [1] = (Uint8)((Op2FSize>>8)&0xFF);
-		break;
-
-	case 0x07:
-	case 0x0F:
-		Op0FRamsize = (Int16) pInputs[0];
-
-		DSPOp0F ();
-
-		uOutCount = 2;
-		pOutputs8 [0] = (Uint8)(Op0FPass&0xFF);
-		pOutputs8 [1] = (Uint8)((Op0FPass>>8)&0xFF);
-		break;
-
-	default:
-		break;
-	}
-	return uOutCount >> 1;
+	if (v > 32767) return 32767;
+	if (v < -32768) return -32768;
+	return (Int16)v;
 }
 
-static Uint8 _SNDSP1GetCmdSize(Uint8 uCmd)
+static inline Int16 _Sat16f(double v)
 {
-	Uint8 uInCount = 0;
-	switch (uCmd)
-	{
-	case 0x00: uInCount = 2;	break;
-	case 0x30:
-	case 0x10: uInCount = 2;	break;
-	case 0x20: uInCount = 2;	break;
-	case 0x24:
-	case 0x04: uInCount = 2;	break;
-	case 0x08: uInCount = 3;	break;
-	case 0x18: uInCount = 4;	break;
-	case 0x28: uInCount = 3;	break;
-	case 0x38: uInCount = 4;	break;
-	case 0x2c:
-	case 0x0c: uInCount = 3;	break;
-	case 0x3c:
-	case 0x1c: uInCount = 6;	break;
-	case 0x32:
-	case 0x22:
-	case 0x12:
-	case 0x02: uInCount = 7;	break;
-	case 0x0a: uInCount = 1;	break;
-	case 0x3a:
-	case 0x2a:
-	case 0x1a:	uInCount = 1;	break;
-	case 0x16:
-	case 0x26:
-	case 0x36:
-	case 0x06: uInCount = 3;	break;
-	case 0x1e:
-	case 0x2e:
-	case 0x3e:
-	case 0x0e: uInCount = 2;	break;
-	case 0x05:
-	case 0x35:
-	case 0x31:
-	case 0x01: uInCount = 4;	break;
-	case 0x15:
-	case 0x11: uInCount = 4;	break;
-	case 0x25:
-	case 0x21: uInCount = 4;	break;
-	case 0x09:
-	case 0x39:
-	case 0x3d:
-	case 0x0d: uInCount = 3;	break;
-	case 0x19:
-	case 0x1d: uInCount = 3;	break;
-	case 0x29:
-	case 0x2d: uInCount = 3;	break;
-	case 0x33:
-	case 0x03: uInCount = 3;	break;
-	case 0x13: uInCount = 3;	break;
-	case 0x23: uInCount = 3;	break;
-	case 0x3b:
-	case 0x0b: uInCount = 3;	break;
-	case 0x1b: uInCount = 3;	break;
-	case 0x2b: uInCount = 3;	break;
-	case 0x34:
-	case 0x14: uInCount = 6;	break;
-	case 0x07:
-	case 0x0f: uInCount = 1;	break;
-	case 0x27:
-	case 0x2F: uInCount=1; break;
-		/*
-	case 0x17:
-	case 0x37:
-	case 0x3F:	DSP1.command=0x1f;
-		*/
-	case 0x1f: uInCount = 1;	break;
-	default:
-		uInCount = 0;
-		break;
-	}
-
-	return uInCount;
+	if (v > 32767.0) return 32767;
+	if (v < -32768.0) return -32768;
+	return (Int16)floor(v + 0.5);
 }
+
+// angle: 0x10000 = full circle
+static inline double _AngleToRad(Int32 iAngle)
+{
+	return (double)(Uint16)iAngle * (2.0 * DSP1_PI / 65536.0);
+}
+
+// sine/cosine as Q15 values (-32768..32767)
+static inline Int32 _Sin15(Int32 iAngle)
+{
+	return _Sat16f(sin(_AngleToRad(iAngle)) * 32768.0);
+}
+
+static inline Int32 _Cos15(Int32 iAngle)
+{
+	return _Sat16f(cos(_AngleToRad(iAngle)) * 32768.0);
+}
+
+//
+// command table
+//
+
+struct SNDSP1CmdInfoT
+{
+	Uint8	nParams;
+	Uint8	nResults;
+};
+
+// indexed by command & 0x3F (the chip ignores the upper two bits)
+static const SNDSP1CmdInfoT _SNDSP1_CmdInfo[64] =
+{
+	/* 00 multiply   */ {2,1}, /* 01 attitude A */ {4,0}, /* 02 parameter */ {7,4}, /* 03 subject A */ {3,3},
+	/* 04 triangle   */ {2,2}, /* 05 attitude A */ {4,0}, /* 06 project   */ {3,3}, /* 07 mem test  */ {1,1},
+	/* 08 radius     */ {3,2}, /* 09 object A   */ {3,3}, /* 0A raster    */ {1,4}, /* 0B scalar A  */ {3,1},
+	/* 0C rotate     */ {3,2}, /* 0D object A   */ {3,3}, /* 0E target    */ {2,2}, /* 0F mem test  */ {1,1},
+	/* 10 inverse    */ {2,2}, /* 11 attitude B */ {4,0}, /* 12 parameter */ {7,4}, /* 13 subject B */ {3,3},
+	/* 14 gyrate     */ {6,3}, /* 15 attitude B */ {4,0}, /* 16 project   */ {3,3}, /* 17 mem dump  */ {1,1024},
+	/* 18 range      */ {4,1}, /* 19 object B   */ {3,3}, /* 1A raster    */ {1,4}, /* 1B scalar B  */ {3,1},
+	/* 1C polar      */ {6,3}, /* 1D object B   */ {3,3}, /* 1E target    */ {2,2}, /* 1F mem dump  */ {1,1024},
+	/* 20 multiply+1 */ {2,1}, /* 21 attitude C */ {4,0}, /* 22 parameter */ {7,4}, /* 23 subject C */ {3,3},
+	/* 24 triangle   */ {2,2}, /* 25 attitude C */ {4,0}, /* 26 project   */ {3,3}, /* 27 mem size  */ {1,1},
+	/* 28 distance   */ {3,1}, /* 29 object C   */ {3,3}, /* 2A raster    */ {1,4}, /* 2B scalar C  */ {3,1},
+	/* 2C rotate     */ {3,2}, /* 2D object C   */ {3,3}, /* 2E target    */ {2,2}, /* 2F mem size  */ {1,1},
+	/* 30 inverse    */ {2,2}, /* 31 attitude A */ {4,0}, /* 32 parameter */ {7,4}, /* 33 subject A */ {3,3},
+	/* 34 gyrate     */ {6,3}, /* 35 attitude A */ {4,0}, /* 36 project   */ {3,3}, /* 37 mem dump  */ {1,1024},
+	/* 38 range+1    */ {4,1}, /* 39 object A   */ {3,3}, /* 3A raster    */ {1,4}, /* 3B scalar A  */ {3,1},
+	/* 3C polar      */ {6,3}, /* 3D object A   */ {3,3}, /* 3E target    */ {2,2}, /* 3F mem dump  */ {1,1024},
+};
 
 SNDSP1::SNDSP1()
 {
@@ -556,135 +98,491 @@ SNDSP1::SNDSP1()
 
 void SNDSP1::Reset()
 {
-	m_uCmd = 0x80;
-	m_bIdle = TRUE;
+	m_eState   = STATE_COMMAND;
+	m_uCmd     = 0;
+	m_uInPos   = 0;
+	m_uInBytes = 0;
+	m_uOutPos  = 0;
+	m_uOutBytes= 0;
+	m_uLastRead= 0x80;
+	memset(m_In, 0, sizeof(m_In));
+	memset(m_Out, 0, sizeof(m_Out));
+	memset(m_Matrix, 0, sizeof(m_Matrix));
 
-	m_uInAddr  = 0;
-	m_uInSize = 0;
-	memset(m_InData, 0, sizeof(m_InData));
-
-	m_uOutAddr = 0;
-	m_uOutSize = 0;
-	memset(m_OutData, 0, sizeof(m_OutData));
+	m_fEyeX = m_fEyeY = m_fEyeZ = 0.0f;
+	m_fCenterX = m_fCenterY = 0.0f;
+	m_fFwdX = m_fFwdY = 0.0f; m_fFwdZ = -1.0f;
+	m_fRightX = 1.0f; m_fRightY = 0.0f;
+	m_fUpX = 0.0f; m_fUpY = 1.0f; m_fUpZ = 0.0f;
+	m_fLes = 1.0f;
+	m_iRaster = 0;
+	m_iVof = m_iVva = 0;
 }
-
-Uint8 SNDSP1::ReadData(Uint32 uAddr)
-{
-	//ConDebug("read_dsp1[]\n");
-
-	Uint8 uData = 0xFF;
-	if (m_uOutAddr < m_uOutSize)
-	{
-		if (!(m_uOutAddr & 1))
-		{
-			uData = (Uint8)(m_OutData[m_uOutAddr >> 1] >> 0);
-		} else
-		{
-			uData = (Uint8)(m_OutData[m_uOutAddr >> 1] >> 8);
-		}
-
-		// increment out addr
-		m_uOutAddr++;
-
-		if (m_uOutAddr == m_uOutSize)
-		{
-			if (m_uCmd == 0x0A)
-			{
-				// re-execute
-				// execute command
-				m_uOutAddr = 0;
-				m_uOutSize = _SNDSP1Execute(m_uCmd, m_InData, m_uInAddr >> 1, (short *)m_OutData, sizeof(m_OutData) >> 1);
-
-				m_uInAddr = 0;
-			}
-
-			// we're idle again
-			m_bIdle = TRUE;
-		}
-
-	} else
-	{
-		// they're trying to read beyond the end of data that was output
-		// ..
-		uData = 0xFF;
-	}
-	return uData;
-}
-
 
 Uint8 SNDSP1::ReadStatus(Uint32 uAddr)
 {
+	// RQM (bit 7) always set: HLE commands complete instantly
 	return 0x80;
 }
 
 void SNDSP1::WriteData(Uint32 uAddr, Uint8 uData)
 {
-	//ConDebug("write_dsp1[]=%02X\n", uData);
-
-	// is command in process?
-	if (m_bIdle)
+	if (m_eState == STATE_PARAMS)
 	{
-		m_uCmd = uData;
+		// parameters are 16-bit, low byte first
+		Uint32 uWord = m_uInPos >> 1;
+		if (m_uInPos & 1)
+			m_In[uWord] = (Int16)((m_In[uWord] & 0x00FF) | (uData << 8));
+		else
+			m_In[uWord] = (Int16)uData;
 
-		// reset input address
-		m_uInAddr  = 0;
-
-		// get size of cmd in bytes
-		m_uInSize = _SNDSP1GetCmdSize(uData) * 2;
-
-		if (m_uInSize > 0)
+		m_uInPos++;
+		if (m_uInPos >= m_uInBytes)
 		{
-			m_bIdle = FALSE;
-
-			// this should never happen
-			assert(m_uInSize <= sizeof(m_InData));
+			Execute();
 		}
-	} 
+		return;
+	}
+
+	// a write while idle or while results are pending starts a new command
+	const SNDSP1CmdInfoT *pInfo = &_SNDSP1_CmdInfo[uData & 0x3F];
+
+	m_uCmd     = uData;
+	m_uInPos   = 0;
+	m_uOutPos  = 0;
+	m_uOutBytes= 0;
+
+	if (uData & 0x80)
+	{
+		// 80h-FFh: no operation, chip returns to command state
+		m_eState = STATE_COMMAND;
+		return;
+	}
+
+	m_uInBytes = (Uint8)(pInfo->nParams * 2);
+	m_eState   = (m_uInBytes > 0) ? STATE_PARAMS : STATE_COMMAND;
+}
+
+Uint8 SNDSP1::ReadData(Uint32 uAddr)
+{
+	if (m_eState != STATE_RESULTS)
+	{
+		return m_uLastRead;
+	}
+
+	Uint16 uWord;
+	Uint32 uIndex = m_uOutPos >> 1;
+
+	if ((m_uCmd & 0x0F) == 0x0F && (m_uCmd & 0x10))
+	{
+		// memory dump (1Fh family): the data rom is not available, return zero
+		uWord = 0;
+	}
 	else
 	{
-		if (m_uInAddr < m_uInSize)
+		uWord = (Uint16)m_Out[uIndex];
+	}
+
+	Uint8 uData = (m_uOutPos & 1) ? (Uint8)(uWord >> 8) : (Uint8)uWord;
+	m_uOutPos++;
+	m_uLastRead = uData;
+
+	if (m_uOutPos >= m_uOutBytes)
+	{
+		if ((m_uCmd & 0x0F) == 0x0A)
 		{
-			// write to parameter array
-			if (!(m_uInAddr & 1))
-			{
-				// set lower byte
-				m_InData[m_uInAddr >> 1]  = ((Uint16)uData) << 0;
-			} else
-			{
-				// set upper byte
-				m_InData[m_uInAddr >> 1] |= ((Uint16)uData) << 8;
-			}
-
-			// advance input address
-			m_uInAddr++;
-
-			if (m_uInAddr == m_uInSize)
-			{
-				// execute command
-				m_uOutAddr = 0;
-				m_uOutSize = _SNDSP1Execute(m_uCmd, m_InData, m_uInAddr >> 1, (short *)m_OutData, sizeof(m_OutData) >> 1);
-				if (m_uCmd == 0x0A)
-				{
-					// reset command
-					m_uInAddr = 0;
-				}
-
-				// convert to bytes...
-				m_uOutSize *= 2;
-			}
-		} else
-		{
-			// trying to write more data than last command needed...
-			// ..
+			// raster: automatically continues with the next raster line
+			m_iRaster++;
+			CmdRaster();
+			m_uOutPos = 0;
 		}
+		else
+		{
+			m_eState = STATE_COMMAND;
+		}
+	}
+	return uData;
+}
+
+void SNDSP1::Execute()
+{
+	const SNDSP1CmdInfoT *pInfo = &_SNDSP1_CmdInfo[m_uCmd & 0x3F];
+
+#if SNDSP1_TRACE
+	SNDSP1_CmdCount[m_uCmd]++;
+#endif
+
+	memset(m_Out, 0, sizeof(m_Out));
+
+	switch (m_uCmd & 0x3F)
+	{
+	case 0x00: CmdMultiply(FALSE); break;
+	case 0x20: CmdMultiply(TRUE); break;
+	case 0x10: case 0x30: CmdInverse(); break;
+	case 0x04: case 0x24: CmdTriangle(); break;
+	case 0x08: CmdRadius(); break;
+	case 0x18: CmdRange(FALSE); break;
+	case 0x38: CmdRange(TRUE); break;
+	case 0x28: CmdDistance(); break;
+	case 0x0C: case 0x2C: CmdRotate(); break;
+	case 0x1C: case 0x3C: CmdPolar(); break;
+	case 0x02: case 0x12: case 0x22: case 0x32: CmdParameter(); break;
+	case 0x0A: case 0x1A: case 0x2A: case 0x3A: m_iRaster = m_In[0]; CmdRaster(); break;
+	case 0x06: case 0x16: case 0x26: case 0x36: CmdProject(); break;
+	case 0x0E: case 0x1E: case 0x2E: case 0x3E: CmdTarget(); break;
+	case 0x01: case 0x05: case 0x31: case 0x35: CmdAttitude(0); break;
+	case 0x11: case 0x15: CmdAttitude(1); break;
+	case 0x21: case 0x25: CmdAttitude(2); break;
+	case 0x0D: case 0x09: case 0x39: case 0x3D: CmdObjective(0); break;
+	case 0x1D: case 0x19: CmdObjective(1); break;
+	case 0x2D: case 0x29: CmdObjective(2); break;
+	case 0x03: case 0x33: CmdSubjective(0); break;
+	case 0x13: CmdSubjective(1); break;
+	case 0x23: CmdSubjective(2); break;
+	case 0x0B: case 0x3B: CmdScalar(0); break;
+	case 0x1B: CmdScalar(1); break;
+	case 0x2B: CmdScalar(2); break;
+	case 0x14: case 0x34: CmdGyrate(); break;
+	case 0x07: case 0x0F: m_Out[0] = 0x0000; break;		// memory test: pass
+	case 0x27: case 0x2F: m_Out[0] = 0x0100; break;		// memory size
+	default: break;										// memory dump: handled on read
+	}
+
+	m_uOutPos   = 0;
+	m_uOutBytes = (Uint16)(pInfo->nResults * 2);
+	m_eState    = (m_uOutBytes > 0) ? STATE_RESULTS : STATE_COMMAND;
+}
+
+//
+// arithmetic
+//
+
+void SNDSP1::CmdMultiply(Bool bPlusOne)
+{
+	// Q15 * Q15
+	Int32 iResult = ((Int32)m_In[0] * (Int32)m_In[1]) >> 15;
+	if (bPlusOne) iResult++;
+	m_Out[0] = (Int16)iResult;
+}
+
+void SNDSP1::CmdInverse()
+{
+	// input: coefficient (Q15) and exponent, value = c * 2^e
+	// output: coefficient and exponent of 1/value, coefficient normalized to 0.5..1.0 in magnitude
+	Int32 iCoef = m_In[0];
+	Int32 iExp  = m_In[1];
+
+	if (iCoef == 0)
+	{
+		m_Out[0] = 0x7FFF;
+		m_Out[1] = 0x002F;
+		return;
+	}
+
+	double fValue = ldexp((double)iCoef / 32768.0, iExp);
+	int    iOutExp;
+	double fMant = frexp(1.0 / fValue, &iOutExp);	// fMant in [0.5,1)
+
+	Int32 iOutCoef = (Int32)floor(fMant * 32768.0 + 0.5);
+	if (iOutCoef > 32767)  { iOutCoef = 16384; iOutExp++; }
+	if (iOutCoef < -32768) { iOutCoef = -16384; iOutExp++; }
+	if (iOutCoef == -32768) { iOutCoef = -16384; iOutExp++; }
+
+	m_Out[0] = (Int16)iOutCoef;
+	m_Out[1] = (Int16)iOutExp;
+}
+
+void SNDSP1::CmdTriangle()
+{
+	// input: angle, radius. output: radius*sin, radius*cos
+	Int32 iAngle  = m_In[0];
+	Int32 iRadius = m_In[1];
+	m_Out[0] = (Int16)((_Sin15(iAngle) * iRadius) >> 15);
+	m_Out[1] = (Int16)((_Cos15(iAngle) * iRadius) >> 15);
+}
+
+void SNDSP1::CmdRadius()
+{
+	// squared vector length, doubled, as a 32-bit result (low word first)
+	Int32 x = m_In[0], y = m_In[1], z = m_In[2];
+	Uint32 uSize = (Uint32)((x * x + y * y + z * z) << 1);
+	m_Out[0] = (Int16)(uSize & 0xFFFF);
+	m_Out[1] = (Int16)(uSize >> 16);
+}
+
+void SNDSP1::CmdRange(Bool bPlusOne)
+{
+	// compare vector length against a radius: (x^2+y^2+z^2-r^2) in Q15
+	Int32 x = m_In[0], y = m_In[1], z = m_In[2], r = m_In[3];
+	Int32 iResult = ((x * x + y * y + z * z) - r * r) >> 15;
+	if (bPlusOne) iResult++;
+	m_Out[0] = (Int16)iResult;
+}
+
+void SNDSP1::CmdDistance()
+{
+	double x = m_In[0], y = m_In[1], z = m_In[2];
+	m_Out[0] = _Sat16f(sqrt(x * x + y * y + z * z));
+}
+
+void SNDSP1::CmdRotate()
+{
+	// 2D rotation of (x,y) by angle
+	Int32 iAngle = m_In[0];
+	Int32 x = m_In[1], y = m_In[2];
+	Int32 s = _Sin15(iAngle), c = _Cos15(iAngle);
+	m_Out[0] = (Int16)(((y * s) >> 15) + ((x * c) >> 15));
+	m_Out[1] = (Int16)(((y * c) >> 15) - ((x * s) >> 15));
+}
+
+void SNDSP1::CmdPolar()
+{
+	// 3D rotation of a vector: around z, then y, then x
+	double az = _AngleToRad(m_In[0]);
+	double ay = _AngleToRad(m_In[1]);
+	double ax = _AngleToRad(m_In[2]);
+	double x = m_In[3], y = m_In[4], z = m_In[5];
+	double t;
+
+	// rotate around z
+	t = x * cos(az) + y * sin(az);
+	y = y * cos(az) - x * sin(az);
+	x = t;
+	// rotate around y
+	t = x * cos(ay) - z * sin(ay);
+	z = z * cos(ay) + x * sin(ay);
+	x = t;
+	// rotate around x
+	t = y * cos(ax) + z * sin(ax);
+	z = z * cos(ax) - y * sin(ax);
+	y = t;
+
+	m_Out[0] = _Sat16f(x);
+	m_Out[1] = _Sat16f(y);
+	m_Out[2] = _Sat16f(z);
+}
+
+//
+// projection
+//
+// Parameter (02h) defines a camera: base point F, eye at distance Lfe from F
+// in the direction given by azimuth Aas (rotation in the ground plane) and
+// zenith Azs (tilt from vertical), and a screen at distance Les from the eye.
+//
+
+void SNDSP1::CmdParameter()
+{
+	double fx  = m_In[0];
+	double fy  = m_In[1];
+	double fz  = m_In[2];
+	double lfe = m_In[3];
+	double les = m_In[4];
+	double aas = _AngleToRad(m_In[5]);
+	double azs = _AngleToRad(m_In[6]);
+
+	double sa = sin(aas), ca = cos(aas);
+	double sz = sin(azs), cz = cos(azs);
+
+	// unit vector from eye towards base point
+	double fwdx =  sz * sa;
+	double fwdy = -sz * ca;
+	double fwdz = -cz;
+
+	// eye position
+	double ex = fx - lfe * fwdx;
+	double ey = fy - lfe * fwdy;
+	double ez = fz - lfe * fwdz;
+
+	// screen axes: right lies in the ground plane, up is perpendicular to view and right
+	double rx = ca, ry = sa;
+	double ux = cz * sa, uy = -cz * ca, uz = sz;
+
+	m_fEyeX = (float)ex; m_fEyeY = (float)ey; m_fEyeZ = (float)ez;
+	m_fFwdX = (float)fwdx; m_fFwdY = (float)fwdy; m_fFwdZ = (float)fwdz;
+	m_fRightX = (float)rx; m_fRightY = (float)ry;
+	m_fUpX = (float)ux; m_fUpY = (float)uy; m_fUpZ = (float)uz;
+	m_fLes = (float)(les > 0 ? les : 1);
+
+	// ground point at the screen center
+	double cx = fx, cy = fy;
+	if (fwdz < -1e-6)
+	{
+		double t = -ez / fwdz;
+		cx = ex + t * fwdx;
+		cy = ey + t * fwdy;
+	}
+	m_fCenterX = (float)cx;
+	m_fCenterY = (float)cy;
+
+	// raster line of the horizon (relative to the screen center, positive is down)
+	double vva = 0;
+	if (fabs(uz) > 1e-6)
+		vva = -les * (-fwdz) / uz;
+	vva = -vva;
+	m_iVva = _Sat16f(-les * cz / (sz > 1e-6 ? sz : 1e-6));
+
+	// raster offset: first raster that is guaranteed below the horizon
+	m_iVof = 0;
+
+	m_Out[0] = m_iVof;
+	m_Out[1] = m_iVva;
+	m_Out[2] = _Sat16f(cx);
+	m_Out[3] = _Sat16f(cy);
+}
+
+void SNDSP1::CmdRaster()
+{
+	// Mode 7 matrix for raster line Vs (screen line relative to the center).
+	// The ray through the screen row hits the ground; the scale is the ratio
+	// of ground distance to screen distance along that ray.
+	double v = m_iRaster;
+	double les = m_fLes;
+
+	// ray direction through screen row v (screen down is -up)
+	double dx = les * m_fFwdX - v * m_fUpX;
+	double dy = les * m_fFwdY - v * m_fUpY;
+	double dz = les * m_fFwdZ - v * m_fUpZ;
+
+	double scale = 0;
+	if (dz < -1e-6)
+	{
+		scale = -m_fEyeZ / dz;		// ground distance per screen unit
+	}
+
+	// rotate by azimuth: right vector gives the horizontal ground step per pixel
+	double a = scale * m_fRightX * 256.0;
+	double b = scale * m_fRightY * 256.0;
+
+	m_Out[0] = _Sat16f(a);
+	m_Out[1] = _Sat16f(b);
+	m_Out[2] = _Sat16f(-b);
+	m_Out[3] = _Sat16f(a);
+}
+
+void SNDSP1::CmdProject()
+{
+	// project a world point to screen coordinates H,V and a size/scale S
+	double x = m_In[0] - m_fEyeX;
+	double y = m_In[1] - m_fEyeY;
+	double z = m_In[2] - m_fEyeZ;
+
+	double depth = x * m_fFwdX + y * m_fFwdY + z * m_fFwdZ;
+	double h     = x * m_fRightX + y * m_fRightY;
+	double up    = x * m_fUpX + y * m_fUpY + z * m_fUpZ;
+
+	if (depth < 1e-6)
+	{
+		m_Out[0] = 0;
+		m_Out[1] = 0;
+		m_Out[2] = 0;
+		return;
+	}
+
+	double k = m_fLes / depth;
+	m_Out[0] = _Sat16f(h * k);
+	m_Out[1] = _Sat16f(-up * k);
+	m_Out[2] = _Sat16f(k * 256.0);
+}
+
+void SNDSP1::CmdTarget()
+{
+	// ground point (z=0) seen at screen position H,V
+	double h = m_In[0];
+	double v = m_In[1];
+	double les = m_fLes;
+
+	double dx = les * m_fFwdX + h * m_fRightX - v * m_fUpX;
+	double dy = les * m_fFwdY + h * m_fRightY - v * m_fUpY;
+	double dz = les * m_fFwdZ - v * m_fUpZ;
+
+	if (dz > -1e-6)
+	{
+		m_Out[0] = 0;
+		m_Out[1] = 0;
+		return;
+	}
+	double t = -m_fEyeZ / dz;
+	m_Out[0] = _Sat16f(m_fEyeX + t * dx);
+	m_Out[1] = _Sat16f(m_fEyeY + t * dy);
+}
+
+//
+// attitude matrices
+//
+
+void SNDSP1::CmdAttitude(Int32 iMatrix)
+{
+	// m: scale (Q15), then rotation angles around z, y, x
+	double m  = m_In[0] / 32768.0;
+	double az = _AngleToRad(m_In[1]);
+	double ay = _AngleToRad(m_In[2]);
+	double ax = _AngleToRad(m_In[3]);
+
+	double sz = sin(az), cz = cos(az);
+	double sy = sin(ay), cy = cos(ay);
+	double sx = sin(ax), cx = cos(ax);
+
+	double r[3][3] =
+	{
+		{ cy * cz,                 cy * sz,                 -sy     },
+		{ sx * sy * cz - cx * sz,  sx * sy * sz + cx * cz,  sx * cy },
+		{ cx * sy * cz + sx * sz,  cx * sy * sz - sx * cz,  cx * cy },
+	};
+
+	for (int i = 0; i < 3; i++)
+		for (int j = 0; j < 3; j++)
+			m_Matrix[iMatrix][i][j] = _Sat16f(r[i][j] * m * 32768.0);
+}
+
+void SNDSP1::CmdObjective(Int32 iMatrix)
+{
+	// global (x,y,z) -> object (f,l,u)
+	Int32 v[3] = { m_In[0], m_In[1], m_In[2] };
+	for (int i = 0; i < 3; i++)
+	{
+		Int32 s = 0;
+		for (int j = 0; j < 3; j++) s += (v[j] * m_Matrix[iMatrix][i][j]) >> 15;
+		m_Out[i] = _Sat16(s);
 	}
 }
 
+void SNDSP1::CmdSubjective(Int32 iMatrix)
+{
+	// object (f,l,u) -> global (x,y,z): transpose of the attitude matrix
+	Int32 v[3] = { m_In[0], m_In[1], m_In[2] };
+	for (int i = 0; i < 3; i++)
+	{
+		Int32 s = 0;
+		for (int j = 0; j < 3; j++) s += (v[j] * m_Matrix[iMatrix][j][i]) >> 15;
+		m_Out[i] = _Sat16(s);
+	}
+}
 
+void SNDSP1::CmdScalar(Int32 iMatrix)
+{
+	// inner product with the first row of the attitude matrix
+	Int32 s = 0;
+	for (int j = 0; j < 3; j++) s += (m_In[j] * m_Matrix[iMatrix][0][j]) >> 15;
+	m_Out[0] = _Sat16(s);
+}
 
+void SNDSP1::CmdGyrate()
+{
+	// rotate attitude angles (z,x,y) by the angular rates (u,f,l)
+	double az = _AngleToRad(m_In[0]);
+	double ax = _AngleToRad(m_In[1]);
+	double u = m_In[3], f = m_In[4], l = m_In[5];
 
+	double cx = cos(ax);
+	if (fabs(cx) < 1e-6) cx = (cx < 0) ? -1e-6 : 1e-6;
 
+	double dz = (u * cos(az) - f * sin(az)) / cx;	// placeholder rate mapping
+	double dx = u * sin(az) + f * cos(az);
+	double dy = l - dz * sin(ax);
 
+	m_Out[0] = (Int16)(m_In[0] + _Sat16f(dz));
+	m_Out[1] = (Int16)(m_In[1] + _Sat16f(dx));
+	m_Out[2] = (Int16)(m_In[2] + _Sat16f(dy));
+}
 
-
-#endif 
+#endif

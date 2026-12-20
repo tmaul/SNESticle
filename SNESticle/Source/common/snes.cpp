@@ -642,12 +642,12 @@ Uint8 SNCPU_TRAPFUNC SnesSystem::ReadDSP1(SNCpuT *pCpu, Uint32 uAddr)
 {
 	SnesSystem *pSnes = (SnesSystem *)pCpu->pUserData;
 
-	switch (uAddr & 0xF000)
+	if (pSnes->m_pDsp)
 	{
-	case 0x6000:
-		return pSnes->m_pDsp->ReadData(uAddr & 0xFFF);
-	case 0x7000:
-		return pSnes->m_pDsp->ReadStatus(uAddr & 0xFFF);
+		if (uAddr & pSnes->m_uDspStatusMask)
+			return pSnes->m_pDsp->ReadStatus(uAddr);
+		else
+			return pSnes->m_pDsp->ReadData(uAddr);
 	}
 #if SNES_DEBUG
     if (Snes_bDebugUnhandledIO)
@@ -661,10 +661,10 @@ void SNCPU_TRAPFUNC SnesSystem::WriteDSP1(SNCpuT *pCpu, Uint32 uAddr, Uint8 uDat
 {
 	SnesSystem *pSnes = (SnesSystem *)pCpu->pUserData;
 
-	switch (uAddr & 0xF000)
+	switch ((pSnes->m_pDsp && !(uAddr & pSnes->m_uDspStatusMask)) ? 1 : 0)
 	{
-	case 0x6000:
-		pSnes->m_pDsp->WriteData(uAddr & 0xFFF, uData);
+	case 1:
+		pSnes->m_pDsp->WriteData(uAddr, uData);
 		break;
 	default:
 		// ??
@@ -729,6 +729,7 @@ SnesSystem::SnesSystem()
 
 #if SNES_DSP1
 	m_pDsp = NULL;
+	m_uDspStatusMask = 0x1000;
 #endif
 }
 

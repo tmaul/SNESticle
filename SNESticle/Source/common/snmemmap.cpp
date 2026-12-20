@@ -82,6 +82,24 @@ static SnesMemMapT	_SnesMemMap_HiRom_DSP1[]=
 
 	{0, 0, 0, 0, SNESMEM_TYPE_NONE}
 };
+
+// lo-rom carts up to 1MB: data register at $8000-$BFFF, status at $C000-$FFFF
+static SnesMemMapT	_SnesMemMap_LoRom_DSP1[]=
+{
+	{0x30, 0x3F, 0x8000, 0xFFFF, SNCPU_CYCLE_FAST, SNESMEM_TYPE_DSP1},
+	{0xB0, 0xBF, 0x8000, 0xFFFF, SNCPU_CYCLE_FAST, SNESMEM_TYPE_DSP1},
+
+	{0, 0, 0, 0, SNESMEM_TYPE_NONE}
+};
+
+// lo-rom carts over 1MB: data register at $0000-$3FFF, status at $4000-$7FFF
+static SnesMemMapT	_SnesMemMap_LoRomLarge_DSP1[]=
+{
+	{0x60, 0x6F, 0x0000, 0x7FFF, SNCPU_CYCLE_FAST, SNESMEM_TYPE_DSP1},
+	{0xE0, 0xEF, 0x0000, 0x7FFF, SNCPU_CYCLE_FAST, SNESMEM_TYPE_DSP1},
+
+	{0, 0, 0, 0, SNESMEM_TYPE_NONE}
+};
 #endif
 
 
@@ -108,6 +126,7 @@ void SnesSystem::MapMem(SnesMemMapT *pMemMap)
 	uSize[SNESMEM_TYPE_ROM]      = pRom->GetBytes();
 	uSize[SNESMEM_TYPE_RAM]      = SNES_RAMSIZE;
 	uSize[SNESMEM_TYPE_SRAM]     = m_uSramSize;
+	uSize[SNESMEM_TYPE_DSP1]     = 0x10000;	// trap the whole range given in the map
 
 	while (pMemMap->eMemType!=SNESMEM_TYPE_NONE)
 	{
@@ -201,7 +220,9 @@ void SnesSystem::MapMem(SnesMemMapT *pMemMap)
 #endif
 					break;
 				case SNESMEM_TYPE_DSP1:
-#ifdef SNES_DSP1
+#if SNES_DSP1
+					// remove any memory mapped here so that accesses reach the trap handlers
+					SNCPUSetBank(&m_Cpu, uStartAddr, uAlignedBytes, NULL, FALSE);
 					SNCPUSetTrap(&m_Cpu, uStartAddr, nBytes, ReadDSP1, WriteDSP1);
 #endif 
 					break;
@@ -249,6 +270,21 @@ void SnesSystem::MapMem(SNRomMappingE eRomMapping, Uint32 uFlags)
 		// mode 20h
 		case SNROM_MAPPING_LOROM:
 			MapMem(_SnesMemMap_LoRom);
+
+#if SNES_DSP1
+			if (uFlags & SNROM_FLAG_DSP1)
+			{
+				if (m_pRom->GetBytes() > 0x100000)
+				{
+					MapMem(_SnesMemMap_LoRomLarge_DSP1);
+				} else
+				{
+					MapMem(_SnesMemMap_LoRom_DSP1);
+				}
+				m_uDspStatusMask = 0x4000;
+				m_pDsp = &m_DSP1;
+			}
+#endif
 			break;
 
 		// mode 21h
@@ -259,7 +295,8 @@ void SnesSystem::MapMem(SNRomMappingE eRomMapping, Uint32 uFlags)
 			if (uFlags & SNROM_FLAG_DSP1)
 			{
 				MapMem(_SnesMemMap_HiRom_DSP1);
-				m_pDsp = &m_DSP1;;
+				m_uDspStatusMask = 0x1000;
+				m_pDsp = &m_DSP1;
 			}
 #endif
 			break;

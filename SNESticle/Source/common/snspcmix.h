@@ -65,10 +65,11 @@ class    SNSpcDspMixFull : public SNSpcDspMix
 	Uint32			m_uNoiseGen;
 	Int16			m_iNoiseSample[SNSPCDSP_BUFFERSIZE*2];
 	Uint16			m_iNoiseFrac[SNSPCDSP_BUFFERSIZE];
+	Int16			m_PitchModSource[SNSPCDSP_BUFFERSIZE];	// previous voice output, for pitch modulation
 
 	void	FetchBlock(Int32 iChannel);
 	void	RefreshBlock(Int32 iChannel);
-	Int32	OutputSample(Int32 iChannel, Int16 *pOut, Uint16 *pFrac, Int32 nSamples, Int32 nSampleRate);
+	Int32	OutputSample(Int32 iChannel, Int16 *pOut, Uint16 *pFrac, Int32 nSamples, Int32 nSampleRate, const Int16 *pPitchMod = NULL);
 	Int32   OutputNoise(Int16 *pOut, Uint16 *pFrac, Int32 nSamples, Int32 nSampleRate);
 	void	FilterEcho(Int16 *pLeftEcho, Int16 *pRightEcho, Int32 nSamples, Int32 nSampleRate, Bool bEchoSPCMem);
 public:

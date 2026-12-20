@@ -562,7 +562,7 @@ void SNSpcDspMixFull::FetchBlock(Int32 iChannel)
 }
 
 
-Int32 SNSpcDspMixFull::OutputSample(Int32 iChannel, Int16 *pOut, Uint16 *pFrac, Int32 nSamples, Int32 nSampleRate)
+Int32 SNSpcDspMixFull::OutputSample(Int32 iChannel, Int16 *pOut, Uint16 *pFrac, Int32 nSamples, Int32 nSampleRate, const Int16 *pPitchMod)
 {
 	SNSpcChannelT *pChannel = GetChannel(iChannel);
 	const SNSpcVoiceRegsT *pRegs = m_pDsp->GetVoiceRegs(iChannel);
@@ -636,6 +636,14 @@ Int32 SNSpcDspMixFull::OutputSample(Int32 iChannel, Int16 *pOut, Uint16 *pFrac, 
 
 
 		// next sample
+		if (pPitchMod)
+		{
+			// pitch modulation: pitch scaled by (1 + previous voice output)
+			Int32 iPitch = (Int32)uPitch + (((Int32)uPitch * (Int32)*pPitchMod++) >> 15);
+			if (iPitch < 0) iPitch = 0;
+			if (iPitch > 0x3FFF) iPitch = 0x3FFF;
+			iPhaseInc = (iPitch * SNSPCDSP_SAMPLERATE / nSampleRate) << 4;
+		}
 		iPhase+= iPhaseInc;
 
 		nSamples--;
@@ -1365,8 +1373,14 @@ void SNSpcDspMixFull::Mix(CMixBuffer *pMixBuf)
 		// check mute
 		if (!(m_pDsp->GetReg(SNSPCDSP_REG_FLG) & 0x40)) 
 		{
+			Bool bPitchModReady = FALSE;
+
 			for (iChannel=0; iChannel < SNSPCDSP_CHANNEL_NUM; iChannel++)
 			{
+				// does the next voice use this voice's output for pitch modulation?
+				Bool bNeedModSource = (iChannel < SNSPCDSP_CHANNEL_NUM - 1) && (m_pDsp->GetReg(SNSPCDSP_REG_PMON) & (2 << iChannel));
+				Bool bModSourceWritten = FALSE;
+
 				#if CODE_DEBUG
 				if (_ChMask & (1<<iChannel))
 				#endif
@@ -1381,10 +1395,10 @@ void SNSpcDspMixFull::Mix(CMixBuffer *pMixBuf)
 					pSampleData = pData->iSampleData;
 					pFracData   = pData->FracData;
 
-					if (m_pDsp->GetReg(SNSPCDSP_REG_PMON) & (1<<iChannel))
+					if (iChannel > 0 && bPitchModReady && (m_pDsp->GetReg(SNSPCDSP_REG_PMON) & (1<<iChannel)))
 					{
-						// output sample data (pitch modulation!)
-						bMix = OutputSample(iChannel, pSampleData, pFracData, nSamples, nSampleRate);
+						// output sample data (pitch modulated by the previous voice)
+						bMix = OutputSample(iChannel, pSampleData, pFracData, nSamples, nSampleRate, m_PitchModSource);
 						#if CODE_DEBUG
 						//ConDebug("PitchModulation %d\n", iChannel);
 						#endif
@@ -1433,8 +1447,27 @@ void SNSpcDspMixFull::Mix(CMixBuffer *pMixBuf)
 						}
 
 						PROF_LEAVE("SNSpcDspMixStereo");
+
+						if (bNeedModSource)
+						{
+							// record this voice's output (interpolated, with envelope) to modulate the next voice
+							for (Int32 i = 0; i < nSamples; i++)
+							{
+								Int32 iFrac0 = pFracData[i] >> 1;
+								Int32 iSample = (pSampleData[i*2] * (iFrac0 ^ 0x7FFF) + pSampleData[i*2+1] * iFrac0) >> 15;
+								m_PitchModSource[i] = (Int16)((iSample * pData->EnvData[i]) >> 7);
+							}
+							bModSourceWritten = TRUE;
+						}
 					}
 				}
+
+				if (bNeedModSource && !bModSourceWritten)
+				{
+					// silent voice: no modulation
+					memset(m_PitchModSource, 0, sizeof(Int16) * nSamples);
+				}
+				bPitchModReady = bNeedModSource;
 			}
 
 			if (!(m_pDsp->GetReg(SNSPCDSP_REG_FLG) & 0x20))
