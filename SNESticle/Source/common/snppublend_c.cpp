@@ -58,6 +58,19 @@ static Uint32 _ConvertColor16to32(SnesColor16T uColor16, PixelFormatT *pFormat, 
 
 static void _Color8to32(Uint32 *pDest32, Uint8 *pSrc8, Uint32 *pPal32, Int32 nPixels, SNMaskT *pColorMask, SNMaskT *pHalfColorMask)
 {
+	// common case: every pixel enabled and none halved -> straight lookup in the full color palette
+	if ((pColorMask->uMask64[0] & pColorMask->uMask64[1] & pColorMask->uMask64[2] & pColorMask->uMask64[3]) == ~(Uint64)0 &&
+		(pHalfColorMask->uMask64[0] | pHalfColorMask->uMask64[1] | pHalfColorMask->uMask64[2] | pHalfColorMask->uMask64[3]) == 0)
+	{
+		const Uint32 * __restrict pFull = pPal32 + 0x200;
+		Int32 i;
+		for (i = 0; i < nPixels; i++)
+		{
+			pDest32[i] = pFull[pSrc8[i]];
+		}
+		return;
+	}
+
 	Uint8 *pColorMask8 = pColorMask->uMask8;
 	Uint8 *pHalfColorMask8 = pHalfColorMask->uMask8;
 //	SnesChrLookup64T *pLookup64 = (SnesChrLookup64T *)&_SnesPPU_PlaneLookup[1];
@@ -110,13 +123,15 @@ static void _Color8to32(Uint32 *pDest32, Uint8 *pSrc8, Uint32 *pPal32, Int32 nPi
 }
 
 
-static void _ColorAdd(Uint32 *pDest, Uint32 *pMain, Uint32 *pSub, Uint32 nPixels)
+static void _ColorAdd(Uint32 * __restrict pDest, const Uint32 * __restrict pMain, const Uint32 * __restrict pSub, Uint32 nPixels)
 {
-	Uint8 *pDest8, *pMain8, *pSub8;
+	Uint8 * __restrict pDest8;
+	const Uint8 * __restrict pMain8;
+	const Uint8 * __restrict pSub8;
 
 	pDest8 = (Uint8 *)pDest;
-	pMain8 = (Uint8 *)pMain;
-	pSub8  = (Uint8 *)pSub;
+	pMain8 = (const Uint8 *)pMain;
+	pSub8  = (const Uint8 *)pSub;
 	nPixels*=4;
 
 	while (nPixels > 0)
@@ -134,13 +149,15 @@ static void _ColorAdd(Uint32 *pDest, Uint32 *pMain, Uint32 *pSub, Uint32 nPixels
 	}
 }
 
-static void _ColorSub(Uint32 *pDest, Uint32 *pMain, Uint32 *pSub, Uint32 nPixels)
+static void _ColorSub(Uint32 * __restrict pDest, const Uint32 * __restrict pMain, const Uint32 * __restrict pSub, Uint32 nPixels)
 {
-	Uint8 *pDest8, *pMain8, *pSub8;
+	Uint8 * __restrict pDest8;
+	const Uint8 * __restrict pMain8;
+	const Uint8 * __restrict pSub8;
 
 	pDest8 = (Uint8 *)pDest;
-	pMain8 = (Uint8 *)pMain;
-	pSub8  = (Uint8 *)pSub;
+	pMain8 = (const Uint8 *)pMain;
+	pSub8  = (const Uint8 *)pSub;
 	nPixels*=4;
 
 	while (nPixels > 0)
@@ -160,6 +177,11 @@ static void _ColorSub(Uint32 *pDest, Uint32 *pMain, Uint32 *pSub, Uint32 nPixels
 
 
 
+
+static Bool _MaskIsZero(const SNMaskT *pMask)
+{
+	return (pMask->uMask64[0] | pMask->uMask64[1] | pMask->uMask64[2] | pMask->uMask64[3]) == 0;
+}
 
 static void _ClearLine32(Uint32 *pPixels, Int32 nPixels, Uint32 uColor, Uint32 uBGMask)
 {
@@ -231,56 +253,93 @@ void SNPPUBlendC::UpdatePaletteEntry(SNPPUBlendInfoT *pInfo, Uint32 uAddr, Uint3
 
 
 
+// returns a pointer to write a finished 32-bit line to: the surface itself when possible
+static Uint32 *_GetOutputLine(CRenderSurface *pTarget, Int32 iLine, Uint32 *pScratch)
+{
+	if (pTarget->GetFormat()->uBitDepth == 32)
+	{
+		return (Uint32 *)pTarget->GetLinePtr(iLine - pTarget->GetLineOffset());	// NULL if off-surface
+	}
+	return pScratch;
+}
+
 void SNPPUBlendC::Exec(SNPPUBlendInfoT *pInfo, Int32 iLine, Uint32 uFixedColor16, SNMaskT *pColorMask, Bool bAddSub, Uint32 uIntensity)
 {
     Uint32 uSaveColor;
     PaletteT *pPalMain = &pInfo->Pal[2];
+	Uint32 *pOut = _GetOutputLine(m_pTarget, iLine, pInfo->uLine32);
 
-	// if subscreen is transparent (no opaque bg or objs), then the output color is coldata register
-	// if subscreen is masked by color window, then the output color is black
-	// if add/sub is being performed on the pixel and 1/2mode is enabled, then 1/2 color result
-	// the 1/2 is done even if the main or sub screen color window is masking it ?!
-	uSaveColor = pPalMain->Color32[0];
-	pPalMain->Color32[0] = _ConvertColor16to32(uFixedColor16, m_pTarget->GetFormat(), uIntensity, 3);
-	PROF_ENTER("Color8to32");
-	_Color8to32(pInfo->uSub32, pInfo->uSub8, pInfo->Pal[0].Color32, 256, &pColorMask[1], &pColorMask[2]);
-	PROF_LEAVE("Color8to32");
-	pPalMain->Color32[0] = uSaveColor;
-
-	// if mainscreen is transparent (no opaque bg or objs), then the output color is cgram[0]
-	// if mainscreen is masked by color window, then the output color is black
-	// if add/sub is being performed on the pixel and 1/2mode is enabled, then 1/2 color result
-	// the 1/2 is done even if the main or sub screen color window is masking it ?!
-	PROF_ENTER("Color8to32");
-	_Color8to32(pInfo->uMain32, pInfo->uMain8, pInfo->Pal[0].Color32, 256, &pColorMask[0], &pColorMask[2]);
-	PROF_LEAVE("Color8to32");
-
-	PROF_ENTER("ColorAdd");
-	if (bAddSub)
+	if (!pOut)
 	{
-		_ColorSub(pInfo->uLine32, pInfo->uMain32, pInfo->uSub32, 256);
-	} else
-	{
-		_ColorAdd(pInfo->uLine32, pInfo->uMain32, pInfo->uSub32, 256);
+		return;
 	}
-	PROF_LEAVE("ColorAdd");
 
-	// submit line to surface
-	PROF_ENTER("SubmitLine");
-	m_pTarget->RenderLine32(iLine, pInfo->uLine32, 256);
-	PROF_LEAVE("SubmitLine");
+	if (_MaskIsZero(&pColorMask[1]))
+	{
+		// no color math on this line: the sub screen is entirely masked (black) and no pixel is halved,
+		// so the output is simply the main screen
+		PROF_ENTER("Color8to32");
+		_Color8to32(pOut, pInfo->uMain8, pInfo->Pal[0].Color32, 256, &pColorMask[0], &pColorMask[2]);
+		PROF_LEAVE("Color8to32");
+	}
+	else
+	{
+		// if subscreen is transparent (no opaque bg or objs), then the output color is coldata register
+		// if subscreen is masked by color window, then the output color is black
+		// if add/sub is being performed on the pixel and 1/2mode is enabled, then 1/2 color result
+		// the 1/2 is done even if the main or sub screen color window is masking it ?!
+		uSaveColor = pPalMain->Color32[0];
+		pPalMain->Color32[0] = _ConvertColor16to32(uFixedColor16, m_pTarget->GetFormat(), uIntensity, 3);
+		PROF_ENTER("Color8to32");
+		_Color8to32(pInfo->uSub32, pInfo->uSub8, pInfo->Pal[0].Color32, 256, &pColorMask[1], &pColorMask[2]);
+		PROF_LEAVE("Color8to32");
+		pPalMain->Color32[0] = uSaveColor;
 
+		// if mainscreen is transparent (no opaque bg or objs), then the output color is cgram[0]
+		// if mainscreen is masked by color window, then the output color is black
+		PROF_ENTER("Color8to32");
+		_Color8to32(pInfo->uMain32, pInfo->uMain8, pInfo->Pal[0].Color32, 256, &pColorMask[0], &pColorMask[2]);
+		PROF_LEAVE("Color8to32");
+
+		// separate source and destination buffers let compilers vectorize the saturating add/sub
+		PROF_ENTER("ColorAdd");
+		if (bAddSub)
+		{
+			_ColorSub(pOut, pInfo->uMain32, pInfo->uSub32, 256);
+		} else
+		{
+			_ColorAdd(pOut, pInfo->uMain32, pInfo->uSub32, 256);
+		}
+		PROF_LEAVE("ColorAdd");
+	}
+
+	if (pOut == pInfo->uLine32)
+	{
+		// surface is not 32-bit: let it convert the line
+		PROF_ENTER("SubmitLine");
+		m_pTarget->RenderLine32(iLine, pInfo->uLine32, 256);
+		PROF_LEAVE("SubmitLine");
+	}
 }
 
 
 
 void SNPPUBlendC::Clear(SNPPUBlendInfoT *pInfo, Int32 iLine)
 {
-	_ClearLine32(pInfo->uLine32, 256, 0x0000000, 0);
+	Uint32 *pOut = _GetOutputLine(m_pTarget, iLine, pInfo->uLine32);
+	if (!pOut)
+	{
+		return;
+	}
 
-	// submit line to surface
-	PROF_ENTER("SubmitLine");
-	m_pTarget->RenderLine32(iLine, pInfo->uLine32, 256);
-	PROF_LEAVE("SubmitLine");
+	_ClearLine32(pOut, 256, 0x0000000, 0);
+
+	if (pOut == pInfo->uLine32)
+	{
+		// submit line to surface
+		PROF_ENTER("SubmitLine");
+		m_pTarget->RenderLine32(iLine, pInfo->uLine32, 256);
+		PROF_LEAVE("SubmitLine");
+	}
 }
 
