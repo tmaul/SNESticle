@@ -227,8 +227,7 @@ Read 16-bit value from dp does not wrap!
 		SNSPC_FETCH8(iRel);			\
 		if (_bTest)					\
 			{							\
-			iRel <<=24;				\
-			iRel >>=24;				\
+			iRel = (Int8)iRel;			\
 			rPC+= iRel;				\
 			SNSPC_SUBCYCLES(2);		\
 			}							\
@@ -238,8 +237,7 @@ Read 16-bit value from dp does not wrap!
 		{								\
 		Int32	iRel;				\
 		SNSPC_FETCH8(iRel);			\
-			iRel <<=24;				\
-			iRel >>=24;				\
+			iRel = (Int8)iRel;			\
 			rPC+= iRel;				\
 		}
 

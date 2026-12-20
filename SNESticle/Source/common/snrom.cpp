@@ -313,7 +313,8 @@ void SnesRom::SetCartInfo(SNRomInfoT *pCartInfo)
 		pLicense = _SNRomGetLicense(pCartInfo->License);
 
 		m_eVideoType = pCountry ? pCountry->eVideoType : SNROM_VIDEO_NTSC;
-		m_uROMSize	  = 1 << (pCartInfo->RomSize - 7);
+		// guard against out of range shift counts from corrupt headers
+		m_uROMSize	  = (pCartInfo->RomSize >= 7 && pCartInfo->RomSize < 39) ? (1u << (pCartInfo->RomSize - 7)) : 0;
 		switch (pCartInfo->SRAMSize)
 		{
 		default:
@@ -456,7 +457,14 @@ Emu::Rom::LoadErrorE SnesRom::LoadRom(CDataIO *pFileIO, Uint8 *pBuffer, Uint32 n
 		switch (eRomHdrType)
 		{
 		case SNROM_HDRTYPE_SWC:
-			nRomBytes = RomHdr.SWC.uSize * 1024 * 1024 / 8 / 16;
+			{
+				// size is in megabits * 16 (computed unsigned to avoid overflow); ignore sizes that exceed the file
+				Uint32 uHdrBytes = (Uint32)RomHdr.SWC.uSize * (1024 * 1024 / 8 / 16);
+				if (uHdrBytes != 0 && uHdrBytes <= nRomBytes)
+				{
+					nRomBytes = uHdrBytes;
+				}
+			}
 			m_eMapping = (RomHdr.SWC.uImageInfo & 0x10)  ? SNROM_MAPPING_HIROM : SNROM_MAPPING_LOROM;
 			break;
 		default:

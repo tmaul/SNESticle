@@ -2,6 +2,8 @@
 #ifndef _SNQUEUE_H
 #define _SNQUEUE_H
 
+#include <stddef.h>
+
 #define SNQUEUE_SIZE (512)
 
 struct SNQueueElementT

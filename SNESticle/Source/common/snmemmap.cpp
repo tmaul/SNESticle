@@ -143,6 +143,17 @@ void SnesSystem::MapMem(SnesMemMapT *pMemMap)
 				nBytes = uSize[pMemMap->eMemType];
 			}
 
+			// do not map past the end of the rom image (rom sizes that are not a multiple of the map size)
+			if (pMemMap->eMemType == SNESMEM_TYPE_ROM && nBytes > uSize[SNESMEM_TYPE_ROM] - uOffset)
+			{
+				nBytes = (uSize[SNESMEM_TYPE_ROM] - uOffset) & ~((Uint32)SNCPU_BANK_MASK);
+				if (nBytes == 0)
+				{
+					// less than one bank left, wrap on the next bank
+					uOffset = uSize[SNESMEM_TYPE_ROM];
+				}
+			}
+
 			if (nBytes > 0)
 			{
 				Uint32 uAlignedBytes = (nBytes + SNCPU_BANK_SIZE - 1)  & ~(SNCPU_BANK_MASK);

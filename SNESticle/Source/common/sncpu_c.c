@@ -298,8 +298,7 @@
 		SNCPU_FETCH8(iRel);			\
 		if (_bTest)					\
 			{							\
-			iRel <<=24;				\
-			iRel >>=24;				\
+			iRel = (Int8)iRel;			\
 			rPC+= iRel;				\
 			SNCPU_SUBCYCLES(1);		\
 			}							\
@@ -773,8 +772,7 @@ Int32 SNCPUExecute_C(SNCpuT *pCpu)
 		{
 			Int32	iRel;				
 			SNCPU_FETCH16(iRel);		
-			iRel <<=16;					
-			iRel >>=16;					
+			iRel = (Int16)iRel;			
 			// maintain bank
 #if 1
 			iRel+= rPC;
