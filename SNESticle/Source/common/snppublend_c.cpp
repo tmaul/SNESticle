@@ -226,8 +226,7 @@ static Bool _BytesAreZero(const Uint8 *pData, Int32 nBytes)
 	return uOr == 0;
 }
 
-// applies the master brightness to a finished line (see SNPPUBrightness32)
-static void _ApplyBrightness(Uint32 *pLine, Int32 nPixels, Uint32 uIntensity)
+void SNPPUApplyBrightness(Uint32 *pLine, Int32 nPixels, Uint32 uIntensity)
 {
 	Int32 i;
 
@@ -241,6 +240,108 @@ static void _ApplyBrightness(Uint32 *pLine, Int32 nPixels, Uint32 uIntensity)
 		pLine[i] = SNPPUBrightness32(pLine[i], uIntensity);
 	}
 }
+
+static _INLINE Bool _MaskIsFull(const SNMaskT *pMask)
+{
+	return (pMask->uMask64[0] & pMask->uMask64[1] & pMask->uMask64[2] & pMask->uMask64[3]) == ~(Uint64)0;
+}
+
+// The pixels of a color math line, as _Color8to32 looks them up with the masks: the main pixel is
+// black where the main screen is masked, the sub pixel is black where there is no color math and
+// the fixed color where the sub screen is transparent (index 0), and both are halved where the
+// half mask is set (a transparent sub pixel then takes the halved backdrop color, as before).
+static _INLINE Uint32 _MathMainPixel(Uint32 uIndex, Uint32 bMain, Uint32 bHalf, const Uint32 *pFull, const Uint32 *pHalf)
+{
+	Uint32 uColor = bHalf ? pHalf[uIndex] : pFull[uIndex];
+	return bMain ? uColor : 0;
+}
+
+static _INLINE Uint32 _MathSubPixel(Uint32 uIndex, Uint32 bMath, Uint32 bHalf, const Uint32 *pFull, const Uint32 *pHalf, Uint32 uFixed32)
+{
+	Uint32 uColor = bHalf ? pHalf[uIndex] : (uIndex ? pFull[uIndex] : uFixed32);
+	return bMath ? uColor : 0;
+}
+
+#if defined(SNPPUBLEND_SSE2) || defined(SNPPUBLEND_NEON)
+
+void SNPPUBlendMathLine(Uint32 *pOut, const Uint8 *pMain8, const Uint8 *pSub8, const Uint32 *pFull, const Uint32 *pHalf,
+	const SNMaskT *pColorMask, Uint32 uFixed32, Bool bAddSub)
+{
+	Uint32 Main32[256] _ALIGN(16);
+	Uint32 Sub32[256] _ALIGN(16);
+	Int32 i, j;
+
+	// look the pixels up, then add or subtract them with vector instructions
+	for (i = 0; i < 256; i += 8)
+	{
+		Uint32 uMain = pColorMask[0].uMask8[i >> 3];
+		Uint32 uMath = pColorMask[1].uMask8[i >> 3];
+		Uint32 uHalf = pColorMask[2].uMask8[i >> 3];
+		for (j = 0; j < 8; j++)
+		{
+			Main32[i + j] = _MathMainPixel(pMain8[i + j], (uMain >> j) & 1, (uHalf >> j) & 1, pFull, pHalf);
+			Sub32[i + j]  = _MathSubPixel(pSub8[i + j], (uMath >> j) & 1, (uHalf >> j) & 1, pFull, pHalf, uFixed32);
+		}
+	}
+	if (bAddSub)
+	{
+		_ColorSub(pOut, Main32, Sub32, 256);
+	} else
+	{
+		_ColorAdd(pOut, Main32, Sub32, 256);
+	}
+}
+
+#else
+
+// one pass, adding with plain integer arithmetic (SWAR); bSub is a constant once inlined
+static _INLINE void _MathLineSwar(Uint32 *pOut, const Uint8 *pMain8, const Uint8 *pSub8, const Uint32 *pFull, const Uint32 *pHalf,
+	const SNMaskT *pColorMask, Uint32 uFixed32, Bool bSimple, Bool bSub)
+{
+	Int32 i, j;
+
+	for (i = 0; i < 256; i += 8)
+	{
+		Uint32 uMain = pColorMask[0].uMask8[i >> 3];
+		Uint32 uMath = pColorMask[1].uMask8[i >> 3];
+		Uint32 uHalf = pColorMask[2].uMask8[i >> 3];
+		for (j = 0; j < 8; j++)
+		{
+			Uint32 uMain32, uSub32;
+			if (bSimple)
+			{
+				// every main pixel shown and none halved (nearly every line)
+				Uint32 uSub8 = pSub8[i + j];
+				uMain32 = pFull[pMain8[i + j]];
+				uSub32  = uSub8 ? pFull[uSub8] : uFixed32;
+				if (!((uMath >> j) & 1)) uSub32 = 0;
+			} else
+			{
+				uMain32 = _MathMainPixel(pMain8[i + j], (uMain >> j) & 1, (uHalf >> j) & 1, pFull, pHalf);
+				uSub32  = _MathSubPixel(pSub8[i + j], (uMath >> j) & 1, (uHalf >> j) & 1, pFull, pHalf, uFixed32);
+			}
+			pOut[i + j] = bSub ? _SwarSubSat(uMain32, uSub32) : _SwarAddSat(uMain32, uSub32);
+		}
+	}
+}
+
+void SNPPUBlendMathLine(Uint32 *pOut, const Uint8 *pMain8, const Uint8 *pSub8, const Uint32 *pFull, const Uint32 *pHalf,
+	const SNMaskT *pColorMask, Uint32 uFixed32, Bool bAddSub)
+{
+	Bool bSimple = _MaskIsFull(&pColorMask[0]) && _MaskIsZero(&pColorMask[2]);
+
+	if (bSimple)
+	{
+		if (bAddSub) _MathLineSwar(pOut, pMain8, pSub8, pFull, pHalf, pColorMask, uFixed32, TRUE, TRUE);
+		else         _MathLineSwar(pOut, pMain8, pSub8, pFull, pHalf, pColorMask, uFixed32, TRUE, FALSE);
+	} else
+	{
+		if (bAddSub) _MathLineSwar(pOut, pMain8, pSub8, pFull, pHalf, pColorMask, uFixed32, FALSE, TRUE);
+		else         _MathLineSwar(pOut, pMain8, pSub8, pFull, pHalf, pColorMask, uFixed32, FALSE, FALSE);
+	}
+}
+
+#endif
 
 static void _ClearLine32(Uint32 *pPixels, Int32 nPixels, Uint32 uColor, Uint32 uBGMask)
 {
@@ -330,8 +431,6 @@ static Uint32 *_GetOutputLine(CRenderSurface *pTarget, Int32 iLine, Uint32 *pScr
 
 void SNPPUBlendC::Exec(SNPPUBlendInfoT *pInfo, Int32 iLine, Uint32 uFixedColor16, SNMaskT *pColorMask, Bool bAddSub, Uint32 uIntensity)
 {
-    Uint32 uSaveColor;
-    PaletteT *pPalMain = &pInfo->Pal[2];
 	Uint32 *pOut = _GetOutputLine(m_pTarget, iLine, pInfo->uLine32);
 
 	if (!pOut)
@@ -361,62 +460,56 @@ void SNPPUBlendC::Exec(SNPPUBlendInfoT *pInfo, Int32 iLine, Uint32 uFixedColor16
 		PROF_LEAVE("Color8to32");
 	}
 	else
-	if (bSubFixed)
 	{
-		// sub screen = fixed color where color math applies
 		Uint32 uFixed32 = _ConvertColor16to32(uFixedColor16, m_pTarget->GetFormat(), 3);
-		const Uint8 *pMask8 = pColorMask[1].uMask8;
-		Int32 i;
 
-		PROF_ENTER("Color8to32");
-		_Color8to32(pInfo->uMain32, pInfo->uMain8, pInfo->Pal[0].Color32, 256, &pColorMask[0], &pColorMask[2]);
-		PROF_LEAVE("Color8to32");
-		for (i = 0; i < 256; i++)
+		// another processor may do the color math (the PSP's Media Engine)
+		if (m_pLineSink && pOut != pInfo->uLine32 &&
+			m_pLineSink->MathLine(pOut, pInfo->uMain8, pInfo->uSub8, pInfo->Pal[2].Color32, pInfo->Pal[3].Color32,
+				pColorMask, uFixed32, bAddSub, uIntensity, m_uPaletteSerial))
 		{
-			pInfo->uSub32[i] = ((pMask8[i >> 3] >> (i & 7)) & 1) ? uFixed32 : 0;
+			return;
 		}
-		if (bAddSub)
-		{
-			_ColorSub(pOut, pInfo->uMain32, pInfo->uSub32, 256);
-		} else
-		{
-			_ColorAdd(pOut, pInfo->uMain32, pInfo->uSub32, 256);
-		}
-	}
-	else
-	{
-		// if subscreen is transparent (no opaque bg or objs), then the output color is coldata register
-		// if subscreen is masked by color window, then the output color is black
-		// if add/sub is being performed on the pixel and 1/2mode is enabled, then 1/2 color result
-		// the 1/2 is done even if the main or sub screen color window is masking it ?!
-		uSaveColor = pPalMain->Color32[0];
-		pPalMain->Color32[0] = _ConvertColor16to32(uFixedColor16, m_pTarget->GetFormat(), 3);
-		PROF_ENTER("Color8to32");
-		_Color8to32(pInfo->uSub32, pInfo->uSub8, pInfo->Pal[0].Color32, 256, &pColorMask[1], &pColorMask[2]);
-		PROF_LEAVE("Color8to32");
-		pPalMain->Color32[0] = uSaveColor;
 
-		// if mainscreen is transparent (no opaque bg or objs), then the output color is cgram[0]
-		// if mainscreen is masked by color window, then the output color is black
-		PROF_ENTER("Color8to32");
-		_Color8to32(pInfo->uMain32, pInfo->uMain8, pInfo->Pal[0].Color32, 256, &pColorMask[0], &pColorMask[2]);
-		PROF_LEAVE("Color8to32");
+		if (bSubFixed)
+		{
+			// sub screen = fixed color where color math applies
+			const Uint8 *pMask8 = pColorMask[1].uMask8;
+			Int32 i;
 
-		// separate source and destination buffers let compilers vectorize the saturating add/sub
-		PROF_ENTER("ColorAdd");
-		if (bAddSub)
-		{
-			_ColorSub(pOut, pInfo->uMain32, pInfo->uSub32, 256);
-		} else
-		{
-			_ColorAdd(pOut, pInfo->uMain32, pInfo->uSub32, 256);
+			PROF_ENTER("Color8to32");
+			_Color8to32(pInfo->uMain32, pInfo->uMain8, pInfo->Pal[0].Color32, 256, &pColorMask[0], &pColorMask[2]);
+			PROF_LEAVE("Color8to32");
+			for (i = 0; i < 256; i++)
+			{
+				pInfo->uSub32[i] = ((pMask8[i >> 3] >> (i & 7)) & 1) ? uFixed32 : 0;
+			}
+			if (bAddSub)
+			{
+				_ColorSub(pOut, pInfo->uMain32, pInfo->uSub32, 256);
+			} else
+			{
+				_ColorAdd(pOut, pInfo->uMain32, pInfo->uSub32, 256);
+			}
 		}
-		PROF_LEAVE("ColorAdd");
+		else
+		{
+			// if subscreen is transparent (no opaque bg or objs), then the output color is coldata register
+			// if subscreen is masked by color window, then the output color is black
+			// if add/sub is being performed on the pixel and 1/2mode is enabled, then 1/2 color result
+			// the 1/2 is done even if the main or sub screen color window is masking it ?!
+			// if mainscreen is transparent (no opaque bg or objs), then the output color is cgram[0]
+			// if mainscreen is masked by color window, then the output color is black
+			PROF_ENTER("ColorMath");
+			SNPPUBlendMathLine(pOut, pInfo->uMain8, pInfo->uSub8, pInfo->Pal[2].Color32, pInfo->Pal[3].Color32,
+				pColorMask, uFixed32, bAddSub);
+			PROF_LEAVE("ColorMath");
+		}
 	}
 
 	if (uIntensity < 15)
 	{
-		_ApplyBrightness(pOut, 256, uIntensity);
+		SNPPUApplyBrightness(pOut, 256, uIntensity);
 	}
 
 	if (pOut == pInfo->uLine32)
