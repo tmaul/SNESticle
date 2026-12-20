@@ -1,5 +1,6 @@
 
 #include <stdlib.h>
+#include <string.h>
 #include "types.h"
 #include "prof.h"
 #include "snmask.h"
@@ -12,13 +13,12 @@
 extern SnesChrLookupT _SnesPPU_PlaneLookup[2];
 
 
-static Uint32 _ConvertColor16to32(SnesColor16T uColor16, PixelFormatT *pFormat, Uint32 uIntensity, Uint32 uShift)
+// converts a color at full brightness: the master brightness is applied to finished lines
+static Uint32 _ConvertColor16to32(SnesColor16T uColor16, PixelFormatT *pFormat, Uint32 uShift)
 {
 	Uint32 uColor32;
 	Uint32 uR, uG, uB;
 	Uint32 uA = 0;
-
-	//uIntensity = 15;
 
 	// lookup color
 	uColor32 = SNPPUColorConvert15to32(uColor16);
@@ -26,13 +26,6 @@ static Uint32 _ConvertColor16to32(SnesColor16T uColor16, PixelFormatT *pFormat, 
 	uR = ((uColor32 >>  0) & 0xFF);
 	uG = ((uColor32 >>  8) & 0xFF);
 	uB = ((uColor32 >>  16) & 0xFF);
-
-	if (uIntensity < 15)
-	{
-		uR = uR * uIntensity / 15;
-		uG = uG * uIntensity / 15;
-		uB = uB * uIntensity / 15;
-	}
 
 	// convert snes16->generic32
 	if (uShift==2)
@@ -223,12 +216,30 @@ static Bool _BytesAreZero(const Uint8 *pData, Int32 nBytes)
 {
 	Uint32 uOr = 0;
 	Int32 i = 0;
-	if ((((size_t)pData) & 3) == 0)
+	for (; i + 4 <= nBytes; i += 4)
 	{
-		for (; i + 4 <= nBytes; i += 4) uOr |= *(const Uint32 *)(pData + i);
+		Uint32 uWord;
+		memcpy(&uWord, pData + i, 4);	// a 4-byte load without breaking the aliasing rules
+		uOr |= uWord;
 	}
 	for (; i < nBytes; i++) uOr |= pData[i];
 	return uOr == 0;
+}
+
+// applies the master brightness to a finished line (see SNPPUBrightness32)
+static void _ApplyBrightness(Uint32 *pLine, Int32 nPixels, Uint32 uIntensity)
+{
+	Int32 i;
+
+	if (uIntensity == 0)
+	{
+		memset(pLine, 0, nPixels * sizeof(Uint32));
+		return;
+	}
+	for (i = 0; i < nPixels; i++)
+	{
+		pLine[i] = SNPPUBrightness32(pLine[i], uIntensity);
+	}
 }
 
 static void _ClearLine32(Uint32 *pPixels, Int32 nPixels, Uint32 uColor, Uint32 uBGMask)
@@ -267,7 +278,8 @@ void SNPPUBlendC::UpdatePalette(SNPPUBlendInfoT *pInfo, Uint16 *pCGRam, Uint32 u
 		PixelFormatT *pPixelFormat;
         PaletteT *pPal = pInfo->Pal;
 
-		uIntensity = 0xF;
+		// the palette is kept at full brightness: Exec applies the master brightness (uIntensity)
+		// to each finished line, after color math, as the hardware does
 		m_uPaletteSerial++;
 
 		pPixelFormat = m_pTarget->GetFormat();
@@ -276,8 +288,8 @@ void SNPPUBlendC::UpdatePalette(SNPPUBlendInfoT *pInfo, Uint16 *pCGRam, Uint32 u
 			// set palette entry
 			pPal[0].Color32[iEntry] = 0;
 			pPal[1].Color32[iEntry] = 0;
-			pPal[2].Color32[iEntry] = _ConvertColor16to32(pCGRam[iEntry], pPixelFormat, uIntensity, 3);
-			pPal[3].Color32[iEntry] = _ConvertColor16to32(pCGRam[iEntry], pPixelFormat, uIntensity, 2);
+			pPal[2].Color32[iEntry] = _ConvertColor16to32(pCGRam[iEntry], pPixelFormat, 3);
+			pPal[3].Color32[iEntry] = _ConvertColor16to32(pCGRam[iEntry], pPixelFormat, 2);
 		}
 		PROF_LEAVE("UpdatePalette");
 	}
@@ -291,15 +303,15 @@ void SNPPUBlendC::UpdatePaletteEntry(SNPPUBlendInfoT *pInfo, Uint32 uAddr, Uint3
 		PixelFormatT *pPixelFormat;
 		PaletteT *pPal = pInfo->Pal;
 
-		uIntensity = 0xF;
+		// full brightness, as in UpdatePalette
 		m_uPaletteSerial++;
 
 		pPixelFormat = m_pTarget->GetFormat();
 		// set palette entry
 		pPal[0].Color32[uAddr] = 0;
 		pPal[1].Color32[uAddr] = 0;
-		pPal[2].Color32[uAddr] = _ConvertColor16to32(uData, pPixelFormat, uIntensity, 3);
-		pPal[3].Color32[uAddr] = _ConvertColor16to32(uData, pPixelFormat, uIntensity, 2);
+		pPal[2].Color32[uAddr] = _ConvertColor16to32(uData, pPixelFormat, 3);
+		pPal[3].Color32[uAddr] = _ConvertColor16to32(uData, pPixelFormat, 2);
 		PROF_LEAVE("UpdatePalette");
 	}
 }
@@ -337,7 +349,7 @@ void SNPPUBlendC::Exec(SNPPUBlendInfoT *pInfo, Int32 iLine, Uint32 uFixedColor16
 	{
 		if (m_pLineSink && _MaskIsZero(&pColorMask[2]) &&
 			(pColorMask[0].uMask64[0] & pColorMask[0].uMask64[1] & pColorMask[0].uMask64[2] & pColorMask[0].uMask64[3]) == ~(Uint64)0 &&
-			m_pLineSink->PaletteLine(iLine - m_pTarget->GetLineOffset(), pInfo->uMain8, pInfo->Pal[2].Color32, m_uPaletteSerial))
+			m_pLineSink->PaletteLine(iLine - m_pTarget->GetLineOffset(), pInfo->uMain8, pInfo->Pal[2].Color32, m_uPaletteSerial, uIntensity))
 		{
 			return;
 		}
@@ -352,7 +364,7 @@ void SNPPUBlendC::Exec(SNPPUBlendInfoT *pInfo, Int32 iLine, Uint32 uFixedColor16
 	if (bSubFixed)
 	{
 		// sub screen = fixed color where color math applies
-		Uint32 uFixed32 = _ConvertColor16to32(uFixedColor16, m_pTarget->GetFormat(), uIntensity, 3);
+		Uint32 uFixed32 = _ConvertColor16to32(uFixedColor16, m_pTarget->GetFormat(), 3);
 		const Uint8 *pMask8 = pColorMask[1].uMask8;
 		Int32 i;
 
@@ -378,7 +390,7 @@ void SNPPUBlendC::Exec(SNPPUBlendInfoT *pInfo, Int32 iLine, Uint32 uFixedColor16
 		// if add/sub is being performed on the pixel and 1/2mode is enabled, then 1/2 color result
 		// the 1/2 is done even if the main or sub screen color window is masking it ?!
 		uSaveColor = pPalMain->Color32[0];
-		pPalMain->Color32[0] = _ConvertColor16to32(uFixedColor16, m_pTarget->GetFormat(), uIntensity, 3);
+		pPalMain->Color32[0] = _ConvertColor16to32(uFixedColor16, m_pTarget->GetFormat(), 3);
 		PROF_ENTER("Color8to32");
 		_Color8to32(pInfo->uSub32, pInfo->uSub8, pInfo->Pal[0].Color32, 256, &pColorMask[1], &pColorMask[2]);
 		PROF_LEAVE("Color8to32");
@@ -400,6 +412,11 @@ void SNPPUBlendC::Exec(SNPPUBlendInfoT *pInfo, Int32 iLine, Uint32 uFixedColor16
 			_ColorAdd(pOut, pInfo->uMain32, pInfo->uSub32, 256);
 		}
 		PROF_LEAVE("ColorAdd");
+	}
+
+	if (uIntensity < 15)
+	{
+		_ApplyBrightness(pOut, 256, uIntensity);
 	}
 
 	if (pOut == pInfo->uLine32)

@@ -40,21 +40,31 @@ static Uint32 _ALIGN(64) _Palettes[MAX_PALETTES][256];
 static Uint8 _LinePalette[PSPVIDEO_TEX_H];		// 0: 32-bit line from the CPU, n: 8-bit line with palette n-1
 static Int32 _nPalettes;
 static Uint32 _uPaletteSerial;
+static Uint32 _uPaletteIntensity;
 static Bool _bAny8;					// some line of the frame is 8-bit
 
 class CPaletteLineSink : public ISNPPUPaletteLineSink
 {
 public:
-	virtual Bool PaletteLine(Int32 iLine, const Uint8 *pIndex8, const Uint32 *pPalette32, Uint32 uPaletteSerial)
+	virtual Bool PaletteLine(Int32 iLine, const Uint8 *pIndex8, const Uint32 *pPalette32, Uint32 uPaletteSerial, Uint32 uIntensity)
 	{
 		if ((Uint32)iLine >= PSPVIDEO_TEX_H) return FALSE;
-		if (_nPalettes == 0 || uPaletteSerial != _uPaletteSerial)
+		if (_nPalettes == 0 || uPaletteSerial != _uPaletteSerial || uIntensity != _uPaletteIntensity)
 		{
-			// the palette changed since the last 8-bit line: keep a copy of it
+			// the palette or the brightness changed since the last 8-bit line: keep a copy of the
+			// palette at this brightness
 			if (_nPalettes >= MAX_PALETTES) return FALSE;
-			memcpy(_Palettes[_nPalettes], pPalette32, 256 * sizeof(Uint32));
+			Uint32 *pCopy = _Palettes[_nPalettes];
+			if (uIntensity >= 15)
+			{
+				memcpy(pCopy, pPalette32, 256 * sizeof(Uint32));
+			} else
+			{
+				for (Int32 i = 0; i < 256; i++) pCopy[i] = SNPPUBrightness32(pPalette32[i], uIntensity);
+			}
 			_nPalettes++;
 			_uPaletteSerial = uPaletteSerial;
+			_uPaletteIntensity = uIntensity;
 		}
 		memcpy(&_Texture8[iLine * PSPVIDEO_TEX_W], pIndex8, 256);
 		_LinePalette[iLine] = (Uint8)_nPalettes;

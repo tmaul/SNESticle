@@ -204,8 +204,9 @@ static Bool bPrint = TRUE;
 	}
 #endif
 
-	if (pRegs->inidisp & 0x80)
+	if ((pRegs->inidisp & 0x80) || (pRegs->inidisp & 0x0F) == 0)
 	{
+		// forced blank, or master brightness 0: the line is black whatever is on it
         m_pBlend->Clear(pBlendInfo, iLine);
 	} else
 	{
